@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SignBank | Sign language banking assistant</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="topbar">
+    <span class="brand"><span class="brand-mark" aria-hidden="true">SB</span> SignBank</span>
+    <div class="topbar-actions">
+      <button type="button" id="text-size-btn" class="btn btn-ghost" aria-pressed="false">Larger text</button>
+      <button type="button" id="contrast-btn" class="btn btn-ghost" aria-pressed="false">High contrast</button>
+      <span id="user-name" hidden></span>
+      <button type="button" id="logout-btn" class="btn btn-ghost" hidden>Sign out</button>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- ============ SCREEN 1: AUTHENTICATION ============ -->
+    <section id="auth-screen" class="auth">
+      <div class="auth-intro">
+        <h1>Bank in your own language</h1>
+        <p>Sign to the camera, check the text, then send it to a bank representative.</p>
+        <ol class="how">
+          <li><strong>Sign</strong> your request</li>
+          <li><strong>Check</strong> the written text</li>
+          <li><strong>Send</strong> it only if it is correct</li>
+        </ol>
+      </div>
+
+      <div class="card">
+        <div class="tabs" role="tablist" aria-label="Account access">
+          <button type="button" role="tab" id="tab-signin" aria-controls="signin-form" aria-selected="true">Sign in</button>
+          <button type="button" role="tab" id="tab-signup" aria-controls="signup-form" aria-selected="false" tabindex="-1">Sign up</button>
+        </div>
+
+        <!-- BACKEND: submits to Api.signIn() in api.js -->
+        <form id="signin-form" role="tabpanel" aria-labelledby="tab-signin" novalidate>
+          <label for="si-email">Email address</label>
+          <input id="si-email" name="email" type="email" autocomplete="email" required>
+          <label for="si-password">Password</label>
+          <input id="si-password" name="password" type="password" autocomplete="current-password" required minlength="8">
+          <button type="submit" class="btn btn-primary btn-block">Sign in</button>
+        </form>
+
+        <!-- BACKEND: submits to Api.signUp() in api.js -->
+        <form id="signup-form" role="tabpanel" aria-labelledby="tab-signup" novalidate hidden>
+          <label for="su-name">Full name</label>
+          <input id="su-name" name="fullName" autocomplete="name" required>
+          <label for="su-email">Email address</label>
+          <input id="su-email" name="email" type="email" autocomplete="email" required>
+          <label for="su-phone">Mobile number</label>
+          <input id="su-phone" name="phone" type="tel" autocomplete="tel" required pattern="\+?[0-9 ]{8,15}">
+          <label for="su-password">Password (8 characters or more)</label>
+          <input id="su-password" name="password" type="password" autocomplete="new-password" required minlength="8">
+          <label for="su-confirm">Confirm password</label>
+          <input id="su-confirm" name="confirmPassword" type="password" autocomplete="new-password" required minlength="8">
+          <button type="submit" class="btn btn-primary btn-block">Create account</button>
+        </form>
+
+        <p id="auth-message" class="message" role="alert"></p>
+        <p class="hint">Demo mode: use any valid email and an 8+ character password. Do not enter real details.</p>
+      </div>
+    </section>
+
+    <!-- ============ SCREEN 2: DASHBOARD ============ -->
+    <section id="dashboard-screen" hidden>
+      <h1 id="dashboard-title" tabindex="-1">Your request</h1>
+
+      <!-- Status: icon + words, never colour or sound alone -->
+      <div id="status" class="status" role="status" data-tone="neutral">
+        <span id="status-icon" class="status-icon" aria-hidden="true">○</span>
+        <span id="status-text">Camera off</span>
+      </div>
+
+      <ol class="steps" aria-label="Progress">
+        <li data-step="1" aria-current="step">1. Sign</li>
+        <li data-step="2">2. Check</li>
+        <li data-step="3">3. Sent</li>
+      </ol>
+
+      <div class="grid">
+        <section class="card" aria-labelledby="camera-title">
+          <h2 id="camera-title">Camera</h2>
+          <div class="video-wrap">
+            <video id="video" autoplay playsinline muted aria-label="Your camera preview"></video>
+            <p id="video-placeholder">Camera is off</p>
+            <div class="guide" aria-hidden="true">Keep hands inside this frame</div>
+          </div>
+          <div class="row">
+            <button type="button" id="camera-btn" class="btn btn-secondary">Start camera</button>
+            <button type="button" id="capture-btn" class="btn btn-primary">Start signing</button>
+            <button type="button" id="type-btn" class="btn btn-ghost">Type instead</button>
+          </div>
+          <p class="hint">Demo mode: the translation is simulated and works without a camera.</p>
+        </section>
+
+        <section class="card" aria-labelledby="output-title">
+          <h2 id="output-title">Translated text</h2>
+          <div id="output" class="output" aria-live="polite" dir="auto">Your words will appear here.</div>
+          <p id="confidence" class="hint"></p>
+
+          <div id="confirm-panel" class="confirm" role="group" aria-labelledby="confirm-title" hidden>
+            <h3 id="confirm-title" tabindex="-1">Is this exactly what you mean?</h3>
+            <p>Check every number and name. Nothing is sent until you press Yes.</p>
+            <div class="row">
+              <button type="button" id="yes-btn" class="btn btn-yes">✓ Yes, send</button>
+              <button type="button" id="no-btn" class="btn btn-no">✕ No</button>
+            </div>
+          </div>
+
+          <div id="fix-panel" class="confirm" hidden>
+            <h3>Not sent. How do you want to fix it?</h3>
+            <div class="row">
+              <button type="button" id="retry-btn" class="btn btn-primary">↻ Sign again</button>
+              <button type="button" id="edit-btn" class="btn btn-secondary">✎ Edit text</button>
+            </div>
+          </div>
+
+          <form id="edit-form" hidden>
+            <label for="edit-text">Your request</label>
+            <textarea id="edit-text" rows="4" maxlength="500" dir="auto"></textarea>
+            <div class="row">
+              <button type="submit" class="btn btn-primary">Review text</button>
+              <button type="button" id="cancel-btn" class="btn btn-ghost">Cancel request</button>
+            </div>
+          </form>
+        </section>
+      </div>
+
+      <section class="card" aria-labelledby="sent-title">
+        <h2 id="sent-title">Sent to representative</h2>
+        <p id="sent-empty" class="hint">No requests sent yet.</p>
+        <ul id="sent-list" class="sent-list"></ul>
+      </section>
+    </section>
+  </main>
+
+  <!-- Order matters: services first, then UI -->
+  <script src="api.js"></script>
+  <script src="recognition.js"></script>
+  <script src="auth.js"></script>
+  <script src="dashboard.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
