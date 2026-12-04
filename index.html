@@ -27,7 +27,6 @@
   <section class="view" id="view-home">
     <div class="hero">
       <div>
-        <p class="pill" data-i18n="tag"></p>
         <h1 tabindex="-1" data-i18n="heroTitle"></h1>
         <p class="lead" data-i18n="heroText"></p>
         <div class="row">
@@ -88,7 +87,6 @@
         <button class="btn big block" id="auth-submit" data-i18n="signin"></button>
       </form>
       <p id="auth-msg" role="alert"></p>
-      <p class="hint" data-i18n="demoAuth"></p>
     </div>
   </section>
 
@@ -103,7 +101,7 @@
           <button class="btn ghost" id="cam-btn" data-i18n="camToggle"></button>
           <button class="btn" id="capture-btn" data-i18n="startSign"></button>
         </div>
-        <p class="hint" data-i18n="demoAi"></p>
+        <p class="hint" data-i18n="demoMode"></p>
       </div>
       <div class="card">
         <label><span data-i18n="textLabel"></span><textarea id="text" rows="4" maxlength="500" readonly></textarea></label>
@@ -138,8 +136,8 @@
       <button class="btn big block" id="agree-btn" data-i18n="agree"></button>
       <button class="btn big block yes" id="finger-btn" hidden>👆 <span data-i18n="finger"></span></button>
       <div class="row"><button class="btn ghost" id="sign-cancel" data-i18n="cancel"></button><button class="btn ghost" id="staff-btn" data-i18n="staff"></button></div>
-      <label class="check"><input type="checkbox" id="fail-demo"> <span data-i18n="failDemo"></span></label>
-      <p class="hint" data-i18n="demoFinger"></p>
+      <label class="check" hidden><input type="checkbox" id="fail-demo"> <span data-i18n="failDemo"></span></label>
+      <p class="hint" data-i18n="demoMode"></p>
     </div>
   </section>
 </main>
