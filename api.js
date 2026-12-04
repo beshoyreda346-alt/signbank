@@ -1,69 +1,53 @@
-/* =============================================================
-   BACKEND INTEGRATION LAYER  (the Backend teammate edits this file)
-   The UI only calls the functions on window.Api. Keep their names
-   and return shapes and the UI will not need changes.
-
-   To go live: set USE_MOCK = false and BASE_URL.
-
-   Errors (any non-2xx):  { "message": "Text shown to the user" }
-
-   POST /auth/signup  { fullName, email, phone, password }
-        -> { user: { id, fullName, email } }
-   POST /auth/signin  { email, password }
-        -> { user: { id, fullName, email } }
-   POST /auth/signout -> 204
-   POST /requests     { clientRequestId, text, source, confidence,
-                        wasEdited, confirmedAt }
-        -> { requestId, status: "received", receivedAt }
-
-   Session: use an HttpOnly, Secure, SameSite cookie set by the server.
-   Never keep passwords or tokens in localStorage.
-   If frontend and API are on different origins, configure CORS with
-   credentials. Add CSRF protection for POST requests.
-   The server must treat clientRequestId as an idempotency key so a
-   retry never creates a duplicate banking request.
-   ============================================================= */
+/* =========================================================
+   BACKEND INTEGRATION (Backend teammate edits this file)
+   Set USE_MOCK=false and BASE_URL to go live.
+   Errors: non-2xx with { message }
+   POST /auth/signup  {fullName,email,phone,password} -> {user}
+   POST /auth/signin  {email,password}                -> {user}
+   POST /auth/signout                                 -> 204
+   POST /requests     {clientRequestId,text,source,confidence,wasEdited}
+                      -> {requestId, receivedAt}
+   POST /documents/approve {documentId, clientRequestId}
+                      -> {verified, approvalId}
+     The real version needs a server-verified challenge
+     (e.g. WebAuthn) or the bank's fingerprint reader.
+     Never trust a "verified" flag created by the browser,
+     and never send or store fingerprint images here.
+   Use HttpOnly cookies for sessions + CSRF protection.
+   clientRequestId = idempotency key (no duplicate requests).
+   ========================================================= */
 (() => {
-  const CONFIG = { USE_MOCK: true, BASE_URL: '/api', TIMEOUT_MS: 10000 };
-
-  async function http(path, body) {
+  const CONFIG = { USE_MOCK: true, BASE_URL: '/api' };
+  async function post(path, body) {
     const res = await fetch(CONFIG.BASE_URL + path, {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' }, // add CSRF header here
-      body: body ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(CONFIG.TIMEOUT_MS),
+      method: 'POST', credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {}), signal: AbortSignal.timeout(10000),
     });
     const data = res.status === 204 ? null : await res.json().catch(() => null);
-    if (!res.ok) throw new Error(data?.message || `Request failed (${res.status}).`);
+    if (!res.ok) throw new Error(data?.message || String(res.status));
     return data;
   }
-
-  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-  const mockUser = (fullName, email) => ({ user: { id: 'demo-user', fullName, email } });
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const id = (p) => p + '-' + Math.floor(1000 + Math.random() * 9000);
 
   window.Api = {
-    async signIn({ email, password }) {
-      if (!CONFIG.USE_MOCK) return http('/auth/signin', { email, password });
-      await wait(600);
-      return mockUser(email.split('@')[0], email);
+    async signIn(d) {
+      if (!CONFIG.USE_MOCK) return post('/auth/signin', { email: d.email, password: d.password });
+      await wait(500); return { user: { fullName: d.email.split('@')[0] } };
     },
     async signUp({ fullName, email, phone, password }) {
-      if (!CONFIG.USE_MOCK) return http('/auth/signup', { fullName, email, phone, password });
-      await wait(800);
-      return mockUser(fullName, email);
+      if (!CONFIG.USE_MOCK) return post('/auth/signup', { fullName, email, phone, password });
+      await wait(600); return { user: { fullName } };
     },
-    async signOut() {
-      if (!CONFIG.USE_MOCK) return http('/auth/signout');
-    },
+    async signOut() { if (!CONFIG.USE_MOCK) await post('/auth/signout'); },
     async sendRequest(payload) {
-      if (!CONFIG.USE_MOCK) return http('/requests', payload);
-      await wait(900);
-      return {
-        requestId: 'REQ-' + Math.floor(1000 + Math.random() * 9000),
-        status: 'received',
-        receivedAt: new Date().toISOString(),
-      };
+      if (!CONFIG.USE_MOCK) return post('/requests', payload);
+      await wait(700); return { requestId: id('REQ'), receivedAt: new Date().toISOString() };
+    },
+    async approveDocument(payload, { simulateFailure } = {}) {
+      if (!CONFIG.USE_MOCK) return post('/documents/approve', payload);
+      await wait(1200); return { verified: !simulateFailure, approvalId: id('APR') };
     },
   };
 })();

@@ -1,73 +1,46 @@
-/* Screen 1: tabs, validation, submit */
+/* Sign in / Sign up form */
 (() => {
   const $ = (id) => document.getElementById(id);
-  const tabs = [$('tab-signin'), $('tab-signup')];
-  const message = $('auth-message');
+  const form = $('auth-form');
+  let signup = false;
 
-  function selectTab(tab) {
-    tabs.forEach((t) => {
-      const active = t === tab;
-      t.setAttribute('aria-selected', String(active));
-      t.tabIndex = active ? 0 : -1;
-      $(t.getAttribute('aria-controls')).hidden = !active;
-    });
-    message.textContent = '';
+  function setMode(isSignup) {
+    signup = isSignup;
+    form.querySelectorAll('.up').forEach((l) => { l.hidden = !signup; l.querySelector('input').disabled = !signup; });
+    $('tab-in').setAttribute('aria-pressed', !signup);
+    $('tab-up').setAttribute('aria-pressed', signup);
+    $('auth-submit').dataset.i18n = signup ? 'signup' : 'signin';
+    $('auth-submit').textContent = I18n.t($('auth-submit').dataset.i18n);
+    $('auth-msg').textContent = '';
   }
 
-  tabs.forEach((tab, i) => {
-    tab.addEventListener('click', () => selectTab(tab));
-    tab.addEventListener('keydown', (e) => {
-      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-      const other = tabs[1 - i];
-      selectTab(other);
-      other.focus();
-    });
-  });
-
-  function validate(form) {
-    const fields = [...form.querySelectorAll('input')];
+  function validate() {
+    const fields = [...form.querySelectorAll('input:not(:disabled)')];
     fields.forEach((f) => f.removeAttribute('aria-invalid'));
-    let bad = fields.find((f) => !f.checkValidity() || !f.value.trim());
-    let text = bad && `Please check "${bad.labels[0].textContent}".`;
+    let bad = fields.find((f) => !f.value.trim() || !f.checkValidity());
+    let msg = bad && I18n.t('checkField') + bad.closest('label').textContent.trim();
     const { password, confirmPassword } = form.elements;
-    if (!bad && confirmPassword && password.value !== confirmPassword.value) {
-      bad = confirmPassword;
-      text = 'The two passwords do not match.';
-    }
+    if (!bad && signup && password.value !== confirmPassword.value) { bad = confirmPassword; msg = I18n.t('mismatch'); }
     if (!bad) return true;
-    bad.setAttribute('aria-invalid', 'true');
-    bad.focus();
-    message.textContent = '⚠ ' + text;
+    bad.setAttribute('aria-invalid', 'true'); bad.focus(); $('auth-msg').textContent = msg;
     return false;
-  }
-
-  function bind(formId, apiMethod, onSuccess) {
-    const form = $(formId);
-    form.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      if (!validate(form)) return;
-      const button = form.querySelector('[type="submit"]');
-      const label = button.textContent;
-      button.disabled = true;
-      button.textContent = 'Please wait…';
-      message.textContent = '';
-      try {
-        const { user } = await Api[apiMethod](Object.fromEntries(new FormData(form)));
-        form.reset();
-        onSuccess(user);
-      } catch (err) {
-        message.textContent = '⚠ ' + err.message;
-      } finally {
-        button.disabled = false;
-        button.textContent = label;
-      }
-    });
   }
 
   window.Auth = {
     init(onSuccess) {
-      bind('signin-form', 'signIn', onSuccess);
-      bind('signup-form', 'signUp', onSuccess);
+      $('tab-in').onclick = () => setMode(false);
+      $('tab-up').onclick = () => setMode(true);
+      form.onsubmit = async (e) => {
+        e.preventDefault();
+        if (!validate()) return;
+        const data = Object.fromEntries(new FormData(form));
+        $('auth-submit').disabled = true;
+        try {
+          const { user } = await Api[signup ? 'signUp' : 'signIn'](data);
+          form.reset(); $('auth-msg').textContent = ''; onSuccess(user);
+        } catch { $('auth-msg').textContent = I18n.t('error'); }
+        finally { $('auth-submit').disabled = false; }
+      };
     },
   };
 })();
