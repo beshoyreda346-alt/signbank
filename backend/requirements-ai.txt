@@ -1,0 +1,3 @@
+# Only needed when SIGNBANK_MODEL is set (heavy: do not use on a small free host)
+ultralytics
+pillow
