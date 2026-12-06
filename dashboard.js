@@ -2,6 +2,7 @@
 (() => {
   const $ = (id) => document.getElementById(id);
   let state = 'idle', stream = null, draft = null, abort = null, session = 0;
+  let lastItems = [], knownReplies = null;
 
   function setState(name) {
     state = name;
@@ -18,13 +19,17 @@
     const s = $('status');
     s.textContent = I18n.t('st_' + state);
     s.dataset.tone = { sent: 'ok', demo: 'ok', confirm: 'warn', fix: 'warn', edit: 'warn', fail: 'error' }[state] || '';
-    const note = draft?.confidence != null && !draft.wasEdited
-      ? (draft.confidence < 0.8 ? I18n.t('low') : '') + `${I18n.t('confidence')}: ${Math.round(draft.confidence * 100)}%` : '';
+    let note = '';
+    if (draft && !draft.wasEdited && draft.confidence != null) {
+      note = (draft.confidence < 0.8 ? I18n.t('low') : '') + `${I18n.t('confidence')}: ${Math.round(draft.confidence * 100)}%`;
+      if (draft.simulated) note += ' · ' + I18n.t('simulated');
+    }
     $('confidence').textContent = note;
   }
   const rest = () => (stream ? 'camera' : 'idle');
   function clear() { draft = null; abort?.abort(); $('text').value = ''; }
 
+  /* ----- camera ----- */
   function stopCamera() {
     stream?.getTracks().forEach((t) => t.stop());
     stream = null; $('video').srcObject = null; $('cam-off').hidden = false;
@@ -42,38 +47,83 @@
     finally { $('cam-btn').disabled = false; }
   }
 
+  /* ----- sign -> text -> confirm ----- */
   async function capture() {
     clear(); abort = new AbortController();
+    $('reply-alert').hidden = true;
     const { signal } = abort;
     setState('listening');
     try {
       const r = await Recognizer.recognize($('video'), I18n.lang, signal);
       if (signal.aborted) return;
-      review(r.text, 'sign', r.confidence, false);
-    } catch (e) { if (e.name !== 'AbortError') { setState(rest()); $('status').textContent = I18n.t('error'); } }
+      if (!r.text?.trim()) { setState(rest()); $('status').textContent = I18n.t('notRecognized'); return; }
+      review(r.text, 'sign', r.confidence, false, r.simulated);
+    } catch (e) {
+      if (e.name === 'AbortError') return;
+      setState(rest());
+      $('status').textContent = I18n.t(e.message === 'nocamera' ? 'needCamera' : (I18n.has('err_' + e.code) ? 'err_' + e.code : 'error'));
+    }
   }
-  function review(text, source, confidence, wasEdited) {
-    draft = { clientRequestId: `${Date.now()}-${Math.random().toString(36).slice(2)}`, text, source, confidence, wasEdited };
+  function review(text, source, confidence, wasEdited, simulated = false) {
+    draft = { clientRequestId: `${Date.now()}-${Math.random().toString(36).slice(2)}`, text, source, confidence, wasEdited, simulated };
     $('text').value = text;
     setState('confirm');
-    $('confirm-q').focus();
+    $('confirm-q').focus();          // focus the question, not "Yes", so nothing is sent by accident
   }
   function edit() { setState('edit'); $('text').focus(); }
 
+  /* ----- send ----- */
   async function send() {
-    if (!['confirm', 'fail'].includes(state) || !draft) return;
-    // Guests can try the flow but nothing leaves the browser
-    if (!App.user) { draft = null; return setState('demo'); }
+    if (!['confirm', 'fail'].includes(state) || !draft) return;   // blocks double clicks
+    if (!App.user) { draft = null; return setState('demo'); }     // guests can try, nothing is sent
     const mine = session;
     setState('sending');
     try {
-      const reply = await Api.sendRequest(draft);
+      await Api.sendRequest(draft);
       if (mine !== session) return;
-      const li = document.createElement('li');
-      li.textContent = `${reply.requestId}: ${draft.text}`;
-      $('sent').prepend(li);
       draft = null; setState('sent');
-    } catch { if (mine === session) setState('fail'); }
+      refreshMine();
+    } catch (e) {
+      if (mine !== session) return;
+      setState('fail');              // the same clientRequestId is reused on retry: no duplicates
+      if (e.code === 'unauthorized') $('status').textContent = I18n.t('err_unauthorized');
+    }
+  }
+
+  /* ----- my requests + replies from staff ----- */
+  function renderMine(items) {
+    lastItems = items;
+    $('sent').replaceChildren(...items.map((it) => {
+      const li = document.createElement('li');
+      const head = document.createElement('strong');
+      head.textContent = `${it.ref} · ${I18n.t(it.status === 'answered' ? 'rqAnswered' : 'rqNew')}`;
+      const body = document.createElement('div');
+      body.textContent = it.text; body.dir = 'auto';
+      li.append(head, body);
+      if (it.replyText) {
+        const r = document.createElement('div');
+        r.className = 'reply'; r.dir = 'auto';
+        const b = document.createElement('b');
+        b.textContent = I18n.t('myReply') + ' ';
+        r.append(b, document.createTextNode(it.replyText));
+        li.append(r);
+      }
+      return li;
+    }));
+    const answered = new Set(items.filter((i) => i.replyText).map((i) => i.ref));
+    if (knownReplies && [...answered].some((id) => !knownReplies.has(id))) {
+      $('reply-alert').textContent = I18n.t('newReply');
+      $('reply-alert').hidden = false;
+    }
+    knownReplies = answered;
+  }
+  async function refreshMine() {
+    if (!App.user) return;
+    const mine = session;
+    try {
+      const items = await Api.myRequests();
+      if (mine === session && App.user) renderMine(items);
+    } catch { /* keep the old list; the next poll will try again */ }
   }
 
   window.Dashboard = {
@@ -89,12 +139,20 @@
       $('review-btn').onclick = () => {
         const text = $('text').value.trim();
         if (!text) return $('text').focus();
-        review(text, draft?.source || 'typed', draft?.confidence ?? null, Boolean(draft)); // confirm again
+        review(text, draft?.source || 'typed', draft?.confidence ?? null, Boolean(draft), draft?.simulated); // confirm again
       };
-      document.addEventListener('langchange', renderStatus);
+      document.addEventListener('langchange', () => { renderStatus(); renderMine(lastItems); });
+      Api.isLive().then((live) => { $('frame-notice').hidden = !live; });
+      setInterval(() => { if (!document.hidden && !$('view-deaf').hidden) refreshMine(); }, 5000);
       setState('idle');
     },
+    enter() { refreshMine(); },
     leave() { stopCamera(); if (state === 'listening') { abort.abort(); setState('idle'); } if (state === 'camera') setState('idle'); },
-    reset() { session++; clear(); stopCamera(); $('sent').replaceChildren(); setState('idle'); },
+    reset() {
+      session++; knownReplies = null; lastItems = [];
+      clear(); stopCamera();
+      $('sent').replaceChildren(); $('reply-alert').hidden = true;
+      setState('idle');
+    },
   };
 })();

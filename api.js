@@ -1,53 +1,99 @@
 /* =========================================================
-   BACKEND INTEGRATION (Backend teammate edits this file)
-   Set USE_MOCK=false and BASE_URL to go live.
-   Errors: non-2xx with { message }
-   POST /auth/signup  {fullName,email,phone,password} -> {user}
-   POST /auth/signin  {email,password}                -> {user}
-   POST /auth/signout                                 -> 204
-   POST /requests     {clientRequestId,text,source,confidence,wasEdited}
-                      -> {requestId, receivedAt}
-   POST /documents/approve {documentId, clientRequestId}
-                      -> {verified, approvalId}
-     The real version needs a server-verified challenge
-     (e.g. WebAuthn) or the bank's fingerprint reader.
-     Never trust a "verified" flag created by the browser,
-     and never send or store fingerprint images here.
-   Use HttpOnly cookies for sessions + CSRF protection.
-   clientRequestId = idempotency key (no duplicate requests).
+   API LAYER: the ONLY file that talks to the server.
+   - If the Flask backend answers /api/health, every call is real.
+   - Otherwise (GitHub Pages, opening index.html as a file) it falls
+     back to a local simulation so the site still works.
+   Errors thrown here have: err.code (e.g. 'invalid_credentials'), err.status.
+   Endpoints are implemented in backend/app.py.
+   Fingerprint approval is still simulated: a real one needs WebAuthn
+   verified by the server. Never trust a "verified" flag made in the browser.
    ========================================================= */
 (() => {
-  const CONFIG = { USE_MOCK: true, BASE_URL: '/api' };
-  async function post(path, body) {
-    const res = await fetch(CONFIG.BASE_URL + path, {
-      method: 'POST', credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body || {}), signal: AbortSignal.timeout(10000),
-    });
+  const CONFIG = { BASE_URL: '/api', FORCE_MOCK: false };
+
+  const live = CONFIG.FORCE_MOCK ? Promise.resolve(false)
+    : fetch(CONFIG.BASE_URL + '/health', { signal: AbortSignal.timeout(3000) })
+        .then(async (r) => r.ok && (await r.json()).ok === true)
+        .catch(() => false);
+
+  async function http(method, path, body, signal) {
+    let res;
+    try {
+      res = await fetch(CONFIG.BASE_URL + path, {
+        method, credentials: 'same-origin',
+        headers: method === 'GET' ? {} : { 'Content-Type': 'application/json' },
+        body: method === 'GET' ? undefined : JSON.stringify(body || {}),
+        signal: signal || AbortSignal.timeout(10000),
+      });
+    } catch (e) {
+      if (e.name === 'AbortError') throw e;
+      const err = new Error('network'); err.code = 'network'; throw err;
+    }
     const data = res.status === 204 ? null : await res.json().catch(() => null);
-    if (!res.ok) throw new Error(data?.message || String(res.status));
+    if (!res.ok) {
+      const err = new Error(data?.message || String(res.status));
+      err.code = data?.code || 'error'; err.status = res.status;
+      throw err;
+    }
     return data;
   }
+
+  // ----- local simulation (used only when there is no backend) -----
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-  const id = (p) => p + '-' + Math.floor(1000 + Math.random() * 9000);
+  let mockList = [];
+  const mockUser = (fullName) => ({ user: { fullName, role: 'customer' } });
 
   window.Api = {
+    isLive: () => live,
+
+    async me() {
+      if (!(await live)) return null;
+      try { return (await http('GET', '/auth/me')).user; } catch { return null; }
+    },
     async signIn(d) {
-      if (!CONFIG.USE_MOCK) return post('/auth/signin', { email: d.email, password: d.password });
-      await wait(500); return { user: { fullName: d.email.split('@')[0] } };
+      if (await live) return http('POST', '/auth/signin', { email: d.email, password: d.password });
+      await wait(400); return mockUser(d.email.split('@')[0]);
     },
     async signUp({ fullName, email, phone, password }) {
-      if (!CONFIG.USE_MOCK) return post('/auth/signup', { fullName, email, phone, password });
-      await wait(600); return { user: { fullName } };
+      if (await live) return http('POST', '/auth/signup', { fullName, email, phone, password });
+      await wait(500); return mockUser(fullName);
     },
-    async signOut() { if (!CONFIG.USE_MOCK) await post('/auth/signout'); },
-    async sendRequest(payload) {
-      if (!CONFIG.USE_MOCK) return post('/requests', payload);
-      await wait(700); return { requestId: id('REQ'), receivedAt: new Date().toISOString() };
+    async signOut() {
+      if (await live) await http('POST', '/auth/signout');
+      mockList = [];
+    },
+    async sendRequest(d) {
+      if (await live) {
+        return http('POST', '/requests', {
+          clientRequestId: d.clientRequestId, text: d.text, source: d.source,
+          confidence: d.confidence, wasEdited: d.wasEdited,
+        });
+      }
+      await wait(600);
+      const id = mockList.length + 1;
+      mockList.unshift({ id, ref: 'REQ-' + String(id).padStart(4, '0'), text: d.text, status: 'new', replyText: null });
+      return { requestId: mockList[0].ref, receivedAt: new Date().toISOString(), status: 'new' };
+    },
+    async myRequests() {
+      if (await live) return (await http('GET', '/requests/mine')).items;
+      return mockList.slice();
+    },
+    async staffRequests(status) {
+      if (!(await live)) return [];
+      return (await http('GET', '/requests' + (status && status !== 'all' ? `?status=${status}` : ''))).items;
+    },
+    async reply(id, text) {
+      return http('POST', `/requests/${id}/reply`, { text });
+    },
+    async recognizeFrames(frames, lang, signal) {
+      const limit = AbortSignal.timeout(30000);
+      return http('POST', '/recognize', { frames, lang }, AbortSignal.any ? AbortSignal.any([signal, limit]) : signal);
     },
     async approveDocument(payload, { simulateFailure } = {}) {
-      if (!CONFIG.USE_MOCK) return post('/documents/approve', payload);
-      await wait(1200); return { verified: !simulateFailure, approvalId: id('APR') };
+      // TODO (WebAuthn): ask the server for a challenge, sign it with navigator.credentials.get(),
+      // send the result to POST /documents/approve and let the SERVER decide.
+      await wait(1200);
+      return { verified: !simulateFailure, approvalId: 'APR-' + Math.floor(1000 + Math.random() * 9000) };
     },
   };
 })();

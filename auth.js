@@ -38,7 +38,7 @@
         try {
           const { user } = await Api[signup ? 'signUp' : 'signIn'](data);
           form.reset(); $('auth-msg').textContent = ''; onSuccess(user);
-        } catch { $('auth-msg').textContent = I18n.t('error'); }
+        } catch (e) { $('auth-msg').textContent = I18n.has('err_' + e.code) ? I18n.t('err_' + e.code) : I18n.t('error'); }
         finally { $('auth-submit').disabled = false; }
       };
     },

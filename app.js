@@ -1,4 +1,4 @@
-/* App shell: switching between views */
+/* App shell: switching between views, session restore */
 (() => {
   const $ = (id) => document.getElementById(id);
   const App = (window.App = { user: null });
@@ -10,6 +10,8 @@
     document.querySelectorAll('.view').forEach((v) => { v.hidden = v.id !== 'view-' + view; });
     if ($('a11y').open) $('a11y').close();
     if (view === 'blind') A11y.enable('big', 'contrast');
+    if (view === 'deaf') Dashboard.enter();
+    if (view === 'staff') Staff.load();
     window.scrollTo(0, 0);
     document.querySelector(`#view-${view} h1`).focus({ preventScroll: true });
   }
@@ -24,11 +26,17 @@
   });
   $('lang-btn').onclick = $('a11y-lang').onclick = I18n.toggle;
   $('logout-btn').onclick = async () => {
-    setUser(null); Dashboard.reset(); go('home');
+    setUser(null); Dashboard.reset(); Staff.reset(); go('home');
     try { await Api.signOut(); } catch { alert(I18n.t('error')); }
   };
   Dashboard.init();
   Signing.init();
-  Auth.init((user) => { setUser(user); Dashboard.reset(); go('deaf'); });
+  Staff.init();
+  Auth.init((user) => {
+    setUser(user); Dashboard.reset();
+    go(user.role === 'staff' ? 'staff' : 'deaf');
+  });
   I18n.apply();
+  // Restore a signed-in session after a page refresh (the cookie is checked by the server)
+  Api.me().then((user) => { if (user) { setUser(user); if (user.role === 'staff') go('staff'); } });
 })();

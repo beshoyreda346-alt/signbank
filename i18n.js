@@ -1,6 +1,36 @@
 /* Texts: key: [Arabic, English]. Edit wording here only. */
 (() => {
   const T = {
+    notRecognized:['ما اتعرفتش على إشارة. حاول تاني والإضاءة كويسة، أو اكتب طلبك.','No sign was recognised. Try again with good light, or type your request.'],
+    staffTitle:['لوحة الموظف','Staff desk'],
+    filterLabel:['عرض:','Show:'],
+    refresh:['تحديث','Refresh'],
+    fNew:['الجديدة','New'],
+    fAnswered:['تم الرد','Answered'],
+    fAll:['الكل','All'],
+    noRequests:['مفيش طلبات دلوقتي.','No requests right now.'],
+    replyLabel:['ردك على العميل','Your reply to the customer'],
+    sendReply:['إرسال الرد','Send reply'],
+    rqNew:['جديد','New'],
+    rqAnswered:['تم الرد','Answered'],
+    bSign:['إشارة','Sign'],
+    bTyped:['كتابة','Typed'],
+    bEdited:['معدّل','Edited'],
+    bConf:['ثقة','confidence'],
+    newReq:['وصل طلب جديد','New request received'],
+    myReply:['رد الموظف:','Staff reply:'],
+    newReply:['وصلك رد من الموظف ⬇','You have a reply from staff ⬇'],
+    needCamera:['شغّل الكاميرا الأول.','Turn the camera on first.'],
+    simulated:['نموذج تجريبي','test model'],
+    frameNotice:['عند الترجمة، صورة واحدة من الكاميرا بتتبعت للسيرفر للتحليل ولا تُحفظ.','When translating, one camera frame is sent to the server for analysis and is not stored.'],
+    err_invalid_credentials:['البريد أو كلمة المرور غير صحيحة','Wrong email or password'],
+    err_email_taken:['البريد ده مسجل قبل كده','This email is already registered'],
+    err_rate_limited:['محاولات كتير. استنى شوية وحاول تاني','Too many attempts. Wait and retry'],
+    err_invalid_input:['راجع البيانات المدخلة','Please check your input'],
+    err_unauthorized:['انتهت الجلسة، سجّل الدخول تاني','Session expired, please sign in again'],
+    err_forbidden:['مش مسموح لك بالعملية دي','Not allowed'],
+    err_already_answered:['الطلب ده اتردّ عليه','Already answered'],
+    err_network:['مفيش اتصال بالسيرفر','Cannot reach the server'],
     demoMode:['وضع العرض','Presentation mode'],
     navHow:['إزاي بيشتغل','How it works'], navServices:['الخدمات','Services'], navFaq:['أسئلة شائعة','FAQ'],
     otherLang:['English','العربية'], signin:['تسجيل الدخول','Sign in'], signup:['إنشاء حساب','Sign up'], signout:['خروج','Sign out'],
@@ -27,7 +57,7 @@
     confirmQ:['هل ده بالظبط اللي تقصده؟','Is this exactly what you mean?'], yes:['✓ نعم، أرسل','✓ Yes, send'], no:['✕ لأ','✕ No'],
     retry:['أعد الإشارة','Sign again'], edit:['عدّل النص','Edit text'], cancel:['إلغاء','Cancel'], review:['راجع النص','Review text'], type:['اكتب بدل الإشارة','Type instead'],
     sentTitle:['الطلبات المرسلة','Sent requests'],
-    st_idle:['جاهز: ابدأ الإشارة أو اكتب','Ready: sign or type'], st_camera:['● الكاميرا شغالة: مستني الإشارة','● Camera on: waiting for a gesture'], st_listening:['✋ بيقرأ الإشارة...','✋ Reading your signs...'],
+    st_idle:['جاهز: ابدأ الإشارة أو اكتب','Ready: sign or type'], st_camera:['● الكاميرا شغالة: مستني الإشارة','● Camera on: waiting for a gesture'], st_listening:['✋ اشّر دلوقتي، بيقرأ الإشارة...','✋ Sign now, reading your signs...'],
     st_confirm:['؟ مستني تأكيدك','? Waiting for your confirmation'], st_fix:['✎ لم يُرسل: اختار التصحيح','✎ Not sent: choose a fix'], st_edit:['✎ تعديل: لم يُرسل','✎ Editing: not sent'],
     st_sending:['... جاري الإرسال','Sending...'], st_sent:['✓ اتبعت للموظف','✓ Sent to representative'], st_demo:['لم يُرسل الطلب. سجّل الدخول للإرسال.','Not sent. Sign in to send.'], st_fail:['! لم يتأكد الإرسال، اضغط نعم تاني','! Not confirmed as sent, press Yes again'],
     signTitle:['الموافقة على مستند','Approve a document'], headphones:['استخدم سماعة عشان محدش يسمع بياناتك.','Use headphones so others cannot hear your data.'],
@@ -55,5 +85,5 @@
     try { localStorage.setItem('sb-lang', lang); } catch {}
     apply();
   }
-  window.I18n = { t, apply, toggle, get lang() { return lang; } };
+  window.I18n = { t, has: (k) => k in T, apply, toggle, get lang() { return lang; } };
 })();
