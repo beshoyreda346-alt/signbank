@@ -8,23 +8,31 @@
     state = name;
     renderStatus();
     $('confirm-box').hidden = !['confirm', 'sending', 'fail'].includes(name);
-    $('fix-box').hidden = name !== 'fix';
+    $('fix-box').hidden = !['fix', 'demoOnly'].includes(name);
     $('review-btn').hidden = name !== 'edit';
     $('text').readOnly = name !== 'edit';
     $('yes-btn').disabled = $('no-btn').disabled = name === 'sending';
-    const busy = ['listening', 'confirm', 'fix', 'edit', 'sending', 'fail'].includes(name);
+    const busy = ['listening', 'confirm', 'fix', 'edit', 'sending', 'fail', 'demoOnly'].includes(name);
     $('capture-btn').disabled = $('type-btn').disabled = busy;
   }
   function renderStatus() {
     const s = $('status');
     s.textContent = I18n.t('st_' + state);
-    s.dataset.tone = { sent: 'ok', demo: 'ok', confirm: 'warn', fix: 'warn', edit: 'warn', fail: 'error' }[state] || '';
-    let note = '';
-    if (draft && !draft.wasEdited && draft.confidence != null) {
-      note = (draft.confidence < 0.8 ? I18n.t('low') : '') + `${I18n.t('confidence')}: ${Math.round(draft.confidence * 100)}%`;
-      if (draft.simulated) note += ' · ' + I18n.t('simulated');
+    s.dataset.tone = { sent: 'ok', demo: 'ok', demoSent: 'warn', demoOnly: 'warn', confirm: 'warn', fix: 'warn', edit: 'warn', fail: 'error' }[state] || '';
+    const notes = [];
+    if (draft?.simulated === true) notes.push(I18n.t('recognitionSimulated'));
+    else if (draft?.simulated === false) notes.push(I18n.t('recognitionModel'));
+    if (draft && draft.simulated === false && !draft.wasEdited && draft.confidence != null) {
+      if (draft.confidence < 0.8) notes.push(I18n.t('low'));
+      notes.push(`${I18n.t('confidence')}: ${Math.round(draft.confidence * 100)}%`);
     }
-    $('confidence').textContent = note;
+    $('confidence').textContent = notes.join(' · ');
+  }
+
+  async function renderFrameNotice() {
+    const live = await Api.isLive();
+    const sendingFrames = Boolean(App.user && live);
+    $('frame-notice').textContent = I18n.t(sendingFrames ? 'frameNoticeLive' : 'frameNoticeLocal');
   }
   const rest = () => (stream ? 'camera' : 'idle');
   function clear() { draft = null; abort?.abort(); $('text').value = ''; }
@@ -53,6 +61,7 @@
     $('reply-alert').hidden = true;
     const { signal } = abort;
     setState('listening');
+    renderFrameNotice();
     try {
       const r = await Recognizer.recognize($('video'), I18n.lang, signal);
       if (signal.aborted) return;
@@ -76,12 +85,16 @@
   async function send() {
     if (!['confirm', 'fail'].includes(state) || !draft) return;   // blocks double clicks
     if (!App.user) { draft = null; return setState('demo'); }     // guests can try, nothing is sent
+    if (draft.simulated && !draft.wasEdited && await Api.isLive()) {
+      setState('demoOnly');   // never send a canned recognition phrase to a live staff queue
+      return;
+    }
     const mine = session;
     setState('sending');
     try {
-      await Api.sendRequest(draft);
+      const result = await Api.sendRequest(draft);
       if (mine !== session) return;
-      draft = null; setState('sent');
+      draft = null; setState(result?.simulated ? 'demoSent' : 'sent');
       refreshMine();
     } catch (e) {
       if (mine !== session) return;
@@ -139,14 +152,14 @@
       $('review-btn').onclick = () => {
         const text = $('text').value.trim();
         if (!text) return $('text').focus();
-        review(text, draft?.source || 'typed', draft?.confidence ?? null, Boolean(draft), draft?.simulated); // confirm again
+        review(text, 'typed', null, Boolean(draft), draft?.simulated); // manual edits are typed input and need confirmation again
       };
-      document.addEventListener('langchange', () => { renderStatus(); renderMine(lastItems); });
-      Api.isLive().then((live) => { $('frame-notice').hidden = !live; });
+      document.addEventListener('langchange', () => { renderStatus(); renderMine(lastItems); renderFrameNotice(); });
+      renderFrameNotice();
       setInterval(() => { if (!document.hidden && !$('view-deaf').hidden) refreshMine(); }, 5000);
       setState('idle');
     },
-    enter() { refreshMine(); },
+    enter() { renderFrameNotice(); refreshMine(); },
     leave() { stopCamera(); if (state === 'listening') { abort.abort(); setState('idle'); } if (state === 'camera') setState('idle'); },
     reset() {
       session++; knownReplies = null; lastItems = [];

@@ -102,7 +102,7 @@
           <button class="btn" id="capture-btn" data-i18n="startSign"></button>
         </div>
         <p class="hint" data-i18n="demoMode"></p>
-        <p class="hint" id="frame-notice" data-i18n="frameNotice" hidden></p>
+        <p class="hint" id="frame-notice" data-i18n="frameNoticeLocal"></p>
       </div>
       <div class="card">
         <label><span data-i18n="textLabel"></span><textarea id="text" rows="4" maxlength="500" readonly></textarea></label>
@@ -124,21 +124,22 @@
     <div class="card"><h2 data-i18n="sentTitle"></h2><ul id="sent"></ul></div>
   </section>
 
-  <!-- 4) BLIND MODE: listen -> agree -> fingerprint (simulated) -->
+  <!-- 4) BLIND MODE: listen -> agree -> clearly labelled demo approval (not biometric) -->
   <section class="view narrow" id="view-blind" hidden>
     <h1 tabindex="-1" data-i18n="signTitle"></h1>
     <p class="hint" data-i18n="headphones"></p>
     <div class="status" id="sign-status" role="status"></div>
     <article class="card">
       <h2 data-i18n="docTitle"></h2>
+      <p class="alert" data-i18n="approvalDemoWarning"></p>
       <p class="doc" data-i18n="docBody"></p>
       <div class="row"><button class="btn" id="read-btn" data-i18n="read"></button><button class="btn ghost" id="stop-btn" data-i18n="stop"></button></div>
     </article>
     <div class="card">
       <button class="btn big block" id="agree-btn" data-i18n="agree"></button>
-      <button class="btn big block yes" id="finger-btn" hidden>👆 <span data-i18n="finger"></span></button>
+      <button class="btn big block yes" id="finger-btn" hidden><span data-i18n="finger"></span></button>
       <div class="row"><button class="btn ghost" id="sign-cancel" data-i18n="cancel"></button><button class="btn ghost" id="staff-btn" data-i18n="staff"></button></div>
-      <label class="check" hidden><input type="checkbox" id="fail-demo"> <span data-i18n="failDemo"></span></label>
+      <label class="check"><input type="checkbox" id="fail-demo"> <span data-i18n="failDemo"></span></label>
       <p class="hint" data-i18n="demoMode"></p>
     </div>
   </section>

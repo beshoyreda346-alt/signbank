@@ -83,3 +83,4 @@ select{font:inherit;padding:.5rem .8rem;border:2px solid var(--line);border-radi
 .reply{border-inline-start:6px solid var(--yes);padding-inline-start:.8rem;margin-top:.5rem;overflow-wrap:anywhere}
 #sent li{border-top:1px solid var(--line);padding:.6rem 0}
 @media(max-width:800px){.hero,.cards,.cards.three{grid-template-columns:minmax(0,1fr)}.cards.four{grid-template-columns:repeat(2,minmax(0,1fr))}.hero h1{font-size:2rem}.nav nav{display:none}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}

@@ -10,7 +10,7 @@ Website + Python backend. One server serves both, so no CORS problems.
 
 Tests: `cd backend && python -m unittest test_backend -v`
 
-Without the backend (GitHub Pages / opening index.html) the site falls back to a local simulation.
+Without the backend (GitHub Pages / opening index.html), authentication and requests use local demo behavior. Sign recognition returns preset sample phrases; it does not analyze signs. With the backend but no configured `SIGNBANK_MODEL`, the mock recognizer also returns samples and ignores the submitted frames. The interface labels these modes explicitly.
 
 ## Who edits what
 | File | Owner |
@@ -25,12 +25,10 @@ customer signs -> frame -> POST /api/recognize -> text -> customer presses Yes -
 -> staff desk (refresh every 5 s) -> POST /api/requests/ID/reply -> customer sees the reply.
 
 ## Real model
-`backend/recognizer.py`: ~12 frames -> one sign per frame -> `stabilize` (ignores flicker) -> `lexicon` -> sentence.
-`ModelRecognizer` (YOLO via ultralytics) is written but NOT tested with real weights yet.
-Put it online: see DEPLOY.md.
+The browser captures 12 frames over about 6 seconds only when a signed-in user is using the live backend. The mock recognizer returns a preset sample and ignores those frames. The `ModelRecognizer` code path (YOLO via ultralytics) can process them when `SIGNBANK_MODEL` is configured, but it has NOT been validated with real weights or measured on signers. Do not treat it as a reliable translator. See DEPLOY.md for the prototype deployment configuration.
 
 ## Still to do
-- Real sign model in backend/recognizer.py (set SIGNBANK_MODEL).
-- Fingerprint: WebAuthn verified by the server (api.js approveDocument is still simulated).
+- Evaluate and validate a real sign model before enabling it (setting `SIGNBANK_MODEL` alone does not establish accuracy).
+- The document approval screen is a non-biometric UI simulation only; it does not verify identity or approve a document. A real approval flow would require a separately reviewed server-verified protocol and legal/bank approval.
 - Deploy over HTTPS (the camera needs HTTPS) and use a production server (e.g. waitress), not `python app.py`.
 - Never upload backend/data/ (the database), .env files or keys to the public repository.

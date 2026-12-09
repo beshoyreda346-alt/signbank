@@ -1,13 +1,13 @@
-/* Blind mode: listen -> agree -> fingerprint (simulated) */
+/* Blind mode: read/listen -> confirm -> explicitly non-biometric approval simulation */
 (() => {
   const $ = (id) => document.getElementById(id);
   let state = 'start', session = 0;
   function setState(name) {
     state = name;
     $('sign-status').textContent = I18n.t('sg_' + name);
-    $('sign-status').dataset.tone = { ok: 'ok', fail: 'error', staff: 'warn' }[name] || '';
+    $('sign-status').dataset.tone = { ok: 'ok', demoOk: 'warn', fail: 'error', demoFail: 'error', staff: 'warn' }[name] || '';
     $('agree-btn').hidden = name !== 'start';
-    $('finger-btn').hidden = !['finger', 'wait', 'fail'].includes(name);
+    $('finger-btn').hidden = !['finger', 'wait', 'fail', 'demoFail'].includes(name);
     $('finger-btn').disabled = name === 'wait';
   }
   const docText = () => document.querySelector('#view-blind article h2').textContent + '. ' + document.querySelector('.doc').textContent;
@@ -19,8 +19,8 @@
       const r = await Api.approveDocument(
         { documentId: 'DEMO-DOC-1', clientRequestId: `doc-${Date.now()}` },
         { simulateFailure: $('fail-demo').checked });
-      if (mine === session) setState(r.verified ? 'ok' : 'fail');
-    } catch { if (mine === session) setState('fail'); }
+      if (mine === session) setState(r.simulated ? (r.demoSucceeded ? 'demoOk' : 'demoFail') : (r.verified ? 'ok' : 'fail'));
+    } catch { if (mine === session) setState('demoFail'); }
   }
   window.Signing = {
     init() {
