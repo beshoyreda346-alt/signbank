@@ -12,6 +12,8 @@ services:
         value: 3.12.3
       - key: SIGNBANK_BEHIND_PROXY
         value: "1"
+      - key: SIGNBANK_PROVENANCE_SECRET
+        generateValue: true               # Render generates a 256-bit base64 secret (>= 32 chars)
       - key: SIGNBANK_STAFF_EMAIL
         value: staff@signbank.example     # change me
       - key: SIGNBANK_STAFF_NAME
