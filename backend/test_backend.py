@@ -118,7 +118,25 @@ class AuthTests(Base):
             json={'fullName': 'Ali Test', 'email': 'a@b.com', 'phone': '01000000000', 'password': 'password1'})
         self.assertEqual(same_origin.status_code, 201)
 
-        for bad_origin in ('https://evil.example', 'http://localhost:9999', 'null'):
+        for bad_origin in (
+            'https://evil.example',
+            'http://localhost:9999',
+            'null',
+            'http://[::1',
+            'http://[2001:db8::1',
+            'http://::1]',
+            'http://[::1]extra',
+            'http://[]',
+            'http://localhost:abc',
+            'http://localhost:99999',
+            'http://localhost:-1',
+            'http://localhost:',
+            'ftp://localhost',
+            'javascript://localhost',
+            'http://',
+            '://localhost',
+            'http:///path',
+        ):
             blocked = self.c.post(
                 '/api/requests',
                 headers={'Origin': bad_origin},
@@ -130,6 +148,18 @@ class AuthTests(Base):
             headers={'Origin': 'http://localhost'},
             json={'clientRequestId': 'csrf-allowed-0001', 'text': 'Allowed', 'source': 'typed'})
         self.assertEqual(allowed_post.status_code, 201)
+
+        allowed_ipv6 = self.c.post(
+            '/api/auth/signin',
+            base_url='http://[::1]:5000',
+            headers={'Origin': 'http://[::1]:5000'},
+            json={'email': 'a@b.com', 'password': 'password1'})
+        self.assertEqual(allowed_ipv6.status_code, 200)
+
+        no_origin = self.c.post(
+            '/api/requests',
+            json={'clientRequestId': 'csrf-no-origin-01', 'text': 'Allowed without Origin', 'source': 'typed'})
+        self.assertEqual(no_origin.status_code, 201)
 
     def test_signin_rotates_and_revokes_previous_session_cookie_only(self):
         first = self.signup()

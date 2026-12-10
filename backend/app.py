@@ -290,14 +290,22 @@ def create_app(db_path=None):
         if request.method in ('POST', 'PUT', 'PATCH', 'DELETE') and request.path.startswith('/api/'):
             origin = request.headers.get('Origin')
             if origin is not None:
-                parsed_origin = urlsplit(origin.strip())
-                expected_origin = urlsplit(request.host_url)
-                if (not parsed_origin.scheme or not parsed_origin.netloc
+                try:
+                    parsed_origin = urlsplit(origin.strip())
+                    expected_origin = urlsplit(request.host_url)
+                    origin_port = parsed_origin.port
+                    expected_port = expected_origin.port
+                except ValueError:
+                    raise ApiError(403, 'forbidden', 'Cross-origin request blocked')
+                if (parsed_origin.scheme.lower() not in ('http', 'https')
+                        or not parsed_origin.netloc or not parsed_origin.hostname
                         or parsed_origin.path not in ('', '/')
                         or parsed_origin.query or parsed_origin.fragment
                         or parsed_origin.username or parsed_origin.password
-                        or (parsed_origin.scheme.lower(), parsed_origin.netloc.lower())
-                        != (expected_origin.scheme.lower(), expected_origin.netloc.lower())):
+                        or (parsed_origin.scheme.lower(), parsed_origin.netloc.lower(),
+                            parsed_origin.hostname.lower(), origin_port)
+                        != (expected_origin.scheme.lower(), expected_origin.netloc.lower(),
+                            (expected_origin.hostname or '').lower(), expected_port)):
                     raise ApiError(403, 'forbidden', 'Cross-origin request blocked')
             if not request.is_json:
                 raise ApiError(415, 'invalid_input', 'JSON required')
