@@ -149,27 +149,33 @@ def create_app(db_path=None):
     bootstrap_staff(app.config['DB_PATH'])
     app.teardown_appcontext(db.close_db)
     recognizer = load_recognizer()
-    fails = {}                                     # (ip, email) -> [timestamps]; single-process only
-    reset_attempts = {}                            # per-process IP limiter; pruned on each request
-    reset_confirm_attempts = {}                    # separate per-process limiter for guessed tokens
 
     # ---------- helpers ----------
     def is_https():
         return request.is_secure
 
-    def prune_rate_limits(store, window, now):
-        for entry_key, timestamps in list(store.items()):
-            retained = [stamp for stamp in timestamps if now - stamp < window]
-            if retained:
-                store[entry_key] = retained
-            else:
-                store.pop(entry_key, None)
-
-    def record_rate_limit(store, entry_key, recent, now):
-        if entry_key not in store and len(store) >= MAX_RATE_LIMIT_KEYS:
-            oldest_key = min(store, key=lambda candidate: store[candidate][-1])
-            store.pop(oldest_key, None)
-        store[entry_key] = recent + [now]
+    def check_rate_limit(scope, subject, limit, window, record_hit=False, clear_on_pass=False):
+        now = time.time()
+        with db.transaction() as conn:
+            conn.execute('DELETE FROM rate_limit_events WHERE expires_at <= ?', (now,))
+            count = conn.execute(
+                'SELECT COUNT(*) FROM rate_limit_events WHERE scope = ? AND subject = ? AND expires_at > ?',
+                (scope, subject, now)).fetchone()[0]
+            if count >= limit:
+                return False
+            if count == 0:
+                active_keys = conn.execute(
+                    'SELECT COUNT(DISTINCT subject) FROM rate_limit_events WHERE scope = ? AND expires_at > ?',
+                    (scope, now)).fetchone()[0]
+                if active_keys >= MAX_RATE_LIMIT_KEYS:
+                    return False
+            if record_hit:
+                conn.execute(
+                    'INSERT INTO rate_limit_events (scope, subject, attempted_at, expires_at) VALUES (?,?,?,?)',
+                    (scope, subject, now, now + window))
+            elif clear_on_pass and count > 0:
+                conn.execute('DELETE FROM rate_limit_events WHERE scope = ? AND subject = ?', (scope, subject))
+        return True
 
     def body():
         data = request.get_json(silent=True)
@@ -368,21 +374,21 @@ def create_app(db_path=None):
         if not isinstance(email, str) or not isinstance(password, str) or len(password) > 128:
             raise ApiError(400, 'invalid_input')
         email = email.strip().lower()
-        key = (request.remote_addr, email)
-        now = time.time()
-        prune_rate_limits(fails, FAIL_WINDOW, now)
-        recent = fails.get(key, [])
-        if len(recent) >= MAX_FAILS:
+        key = sha(f"{request.remote_addr or 'unknown'}\0{email}")
+        if not check_rate_limit('signin', key, MAX_FAILS, FAIL_WINDOW):
             raise ApiError(429, 'rate_limited')
         row = db.query_one('SELECT * FROM users WHERE email = ?', (email,))
         ok = verify_password(password, row['password_hash'] if row else DUMMY_HASH)
         if not (row and ok):
-            record_rate_limit(fails, key, recent, now)
+            if not check_rate_limit('signin', key, MAX_FAILS, FAIL_WINDOW, record_hit=True):
+                raise ApiError(429, 'rate_limited')
             raise ApiError(401, 'invalid_credentials')
         if portal and row['role'] != portal:
-            record_rate_limit(fails, key, recent, now)
+            if not check_rate_limit('signin', key, MAX_FAILS, FAIL_WINDOW, record_hit=True):
+                raise ApiError(429, 'rate_limited')
             raise ApiError(403, 'wrong_login_portal')
-        fails.pop(key, None)
+        if not check_rate_limit('signin', key, MAX_FAILS, FAIL_WINDOW, clear_on_pass=True):
+            raise ApiError(429, 'rate_limited')
         return start_session(row['id'], {'user': user_json(row)})
 
     @app.post('/api/auth/signout')
@@ -404,24 +410,26 @@ def create_app(db_path=None):
         if public_url is None:
             raise ApiError(503, 'password_recovery_unavailable')
 
-        ip = request.remote_addr or 'unknown'
-        now = time.time()
-        prune_rate_limits(reset_attempts, PASSWORD_RESET_WINDOW, now)
-        recent = reset_attempts.get(ip, [])
-        if len(recent) >= PASSWORD_RESET_MAX_ATTEMPTS:
+        ip_key = sha(request.remote_addr or 'unknown')
+        if not check_rate_limit(
+                'reset_request', ip_key, PASSWORD_RESET_MAX_ATTEMPTS, PASSWORD_RESET_WINDOW, record_hit=True):
             raise ApiError(429, 'rate_limited')
-        record_rate_limit(reset_attempts, ip, recent, now)
 
-        user = db.query_one('SELECT id FROM users WHERE email = ?', (email,))
-        if user:
-            token = secrets.token_urlsafe(32)
-            token_hash = sha(token)
-            with db.transaction() as conn:
-                conn.execute('DELETE FROM password_reset_tokens WHERE expires_at <= ?', (now_iso(),))
+        token = secrets.token_urlsafe(32)
+        token_hash = sha(token)
+        expires_at = now_iso(PASSWORD_RESET_TTL)
+        reset_link = public_url + '/#' + urlencode({'reset': token})
+        with db.transaction() as conn:
+            conn.execute('DELETE FROM password_reset_tokens WHERE expires_at <= ?', (now_iso(),))
+            user = conn.execute('SELECT id FROM users WHERE email = ?', (email,)).fetchone()
+            if user:
                 conn.execute('DELETE FROM password_reset_tokens WHERE user_id = ?', (user['id'],))
                 conn.execute('INSERT INTO password_reset_tokens (token_hash,user_id,expires_at) VALUES (?,?,?)',
-                             (token_hash, user['id'], now_iso(PASSWORD_RESET_TTL)))
-            reset_link = public_url + '/#' + urlencode({'reset': token})
+                             (token_hash, user['id'], expires_at))
+            else:
+                conn.execute('DELETE FROM password_reset_tokens WHERE user_id IS NULL')
+                conn.execute('DELETE FROM password_reset_tokens WHERE token_hash = ?', (token_hash,))
+        if user:
             try:
                 send_password_reset_email(email, reset_link)
             except Exception:
@@ -441,25 +449,26 @@ def create_app(db_path=None):
         password = d.get('password')
         if not isinstance(password, str) or not 8 <= len(password) <= 128:
             raise ApiError(400, 'invalid_input')
-        ip = request.remote_addr or 'unknown'
-        now = time.time()
-        prune_rate_limits(reset_confirm_attempts, PASSWORD_RESET_WINDOW, now)
-        recent = reset_confirm_attempts.get(ip, [])
-        if len(recent) >= PASSWORD_RESET_MAX_ATTEMPTS:
+        ip_key = sha(request.remote_addr or 'unknown')
+        if not check_rate_limit(
+                'reset_confirm', ip_key, PASSWORD_RESET_MAX_ATTEMPTS, PASSWORD_RESET_WINDOW, record_hit=True):
             raise ApiError(429, 'rate_limited')
-        record_rate_limit(reset_confirm_attempts, ip, recent, now)
         token_hash = sha(token)
         password_hash = hash_password(password)
+        expired_or_missing = False
         with db.transaction() as conn:
+            now_stamp = now_iso()
+            conn.execute('DELETE FROM password_reset_tokens WHERE expires_at <= ?', (now_stamp,))
             reset = conn.execute('SELECT user_id, expires_at FROM password_reset_tokens WHERE token_hash = ?',
                                  (token_hash,)).fetchone()
-            if not reset or reset['expires_at'] <= now_iso():
-                if reset:
-                    conn.execute('DELETE FROM password_reset_tokens WHERE token_hash = ?', (token_hash,))
-                raise ApiError(400, 'invalid_or_expired_reset_token')
-            conn.execute('UPDATE users SET password_hash = ? WHERE id = ?', (password_hash, reset['user_id']))
-            conn.execute('DELETE FROM password_reset_tokens WHERE user_id = ?', (reset['user_id'],))
-            conn.execute('DELETE FROM sessions WHERE user_id = ?', (reset['user_id'],))
+            if not reset or reset['expires_at'] <= now_stamp:
+                expired_or_missing = True
+            else:
+                conn.execute('UPDATE users SET password_hash = ? WHERE id = ?', (password_hash, reset['user_id']))
+                conn.execute('DELETE FROM password_reset_tokens WHERE user_id = ?', (reset['user_id'],))
+                conn.execute('DELETE FROM sessions WHERE user_id = ?', (reset['user_id'],))
+        if expired_or_missing:
+            raise ApiError(400, 'invalid_or_expired_reset_token')
         return jsonify({'ok': True})
 
     @app.get('/api/auth/me')

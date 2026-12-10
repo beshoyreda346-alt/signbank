@@ -30,6 +30,15 @@ CREATE TABLE IF NOT EXISTS recognition_provenance_uses (
   expires_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_recognition_provenance_expiry ON recognition_provenance_uses(expires_at);
+CREATE TABLE IF NOT EXISTS rate_limit_events (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  scope        TEXT NOT NULL,
+  subject      TEXT NOT NULL,
+  attempted_at REAL NOT NULL,
+  expires_at   REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_rate_limit_lookup ON rate_limit_events(scope, subject, expires_at);
+CREATE INDEX IF NOT EXISTS idx_rate_limit_expiry ON rate_limit_events(expires_at);
 CREATE TABLE IF NOT EXISTS requests (
   id                INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id           INTEGER NOT NULL REFERENCES users(id),

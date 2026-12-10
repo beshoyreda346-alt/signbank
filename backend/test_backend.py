@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+from threading import Barrier, Event
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
@@ -200,17 +200,188 @@ class AuthTests(Base):
         self.assertIn('Secure', trusted.headers['Set-Cookie'])
 
     def test_rate_limit_store_prunes_and_bounds_keys(self):
-        with patch.object(app_module, 'MAX_RATE_LIMIT_KEYS', 3):
-            for idx in range(5):
+        base_time = 20_000.0
+        with patch.object(app_module, 'MAX_RATE_LIMIT_KEYS', 3), patch('app.time.time', return_value=base_time):
+            for idx in range(3):
                 r = self.c.post('/api/auth/signin', json={'email': f'u{idx}@b.com', 'password': 'wrongpass1'})
                 self.assertEqual(r.status_code, 401)
+            for idx in range(3, 5):
+                r = self.c.post('/api/auth/signin', json={'email': f'u{idx}@b.com', 'password': 'wrongpass1'})
+                self.assertEqual((r.status_code, r.json['code']), (429, 'rate_limited'))
             for _ in range(4):
-                r = self.c.post('/api/auth/signin', json={'email': 'u4@b.com', 'password': 'wrongpass1'})
+                r = self.c.post('/api/auth/signin', json={'email': 'u2@b.com', 'password': 'wrongpass1'})
                 self.assertEqual(r.status_code, 401)
-            limited = self.c.post('/api/auth/signin', json={'email': 'u4@b.com', 'password': 'wrongpass1'})
+            limited = self.c.post('/api/auth/signin', json={'email': 'u2@b.com', 'password': 'wrongpass1'})
             self.assertEqual(limited.status_code, 429)
-            evicted = self.c.post('/api/auth/signin', json={'email': 'u0@b.com', 'password': 'wrongpass1'})
-            self.assertEqual(evicted.status_code, 401)
+
+            conn = db.connect(self.path)
+            distinct_subjects = conn.execute(
+                "SELECT COUNT(DISTINCT subject) FROM rate_limit_events WHERE scope = 'signin'").fetchone()[0]
+            conn.close()
+            self.assertEqual(distinct_subjects, 3)
+
+        with patch.object(app_module, 'MAX_RATE_LIMIT_KEYS', 3), patch(
+                'app.time.time', return_value=base_time + app_module.FAIL_WINDOW + 1):
+            recovered = self.c.post('/api/auth/signin', json={'email': 'u3@b.com', 'password': 'wrongpass1'})
+            self.assertEqual(recovered.status_code, 401)
+
+    def test_capacity_exhaustion_cannot_evict_active_rate_limit_protection(self):
+        self.signup()
+        with patch.object(app_module, 'MAX_RATE_LIMIT_KEYS', 3):
+            # Lock out a@b.com completely (5 failures).
+            for _ in range(5):
+                r = self.c.post('/api/auth/signin', json={'email': 'a@b.com', 'password': 'wrongpass1'})
+                self.assertEqual(r.status_code, 401)
+            self.assertEqual(
+                self.c.post('/api/auth/signin', json={'email': 'a@b.com', 'password': 'password1'}).status_code,
+                429)
+
+            # Fill the remaining 2 subject slots with partial failures.
+            for _ in range(2):
+                self.assertEqual(
+                    self.c.post('/api/auth/signin', json={'email': 'u1@b.com', 'password': 'wrongpass1'}).status_code,
+                    401)
+            self.assertEqual(
+                self.c.post('/api/auth/signin', json={'email': 'u2@b.com', 'password': 'wrongpass1'}).status_code,
+                401)
+
+            # Attacker floods with new subjects attempting to evict a@b.com or u1@b.com.
+            for idx in range(3, 10):
+                flood = self.c.post('/api/auth/signin', json={'email': f'u{idx}@b.com', 'password': 'wrongpass1'})
+                self.assertEqual((flood.status_code, flood.json['code']), (429, 'rate_limited'))
+
+            # Active lockout on a@b.com must remain intact.
+            still_locked = self.c.post('/api/auth/signin', json={'email': 'a@b.com', 'password': 'password1'})
+            self.assertEqual((still_locked.status_code, still_locked.json['code']), (429, 'rate_limited'))
+
+            # Partial failure count on u1@b.com (2 prior failures) must also remain intact.
+            for _ in range(3):
+                self.assertEqual(
+                    self.c.post('/api/auth/signin', json={'email': 'u1@b.com', 'password': 'wrongpass1'}).status_code,
+                    401)
+            u1_locked = self.c.post('/api/auth/signin', json={'email': 'u1@b.com', 'password': 'wrongpass1'})
+            self.assertEqual((u1_locked.status_code, u1_locked.json['code']), (429, 'rate_limited'))
+
+    def test_shared_rate_limits_across_independent_app_instances_and_expiration(self):
+        self.signup()
+        first_client = create_app(self.path).test_client()
+        second_client = create_app(self.path).test_client()
+
+        base_time = 10_000.0
+        with patch('app.time.time', return_value=base_time):
+            for _ in range(3):
+                r = first_client.post('/api/auth/signin', json={'email': 'a@b.com', 'password': 'wrongpass1'})
+                self.assertEqual(r.status_code, 401)
+            for _ in range(2):
+                r = second_client.post('/api/auth/signin', json={'email': 'a@b.com', 'password': 'wrongpass1'})
+                self.assertEqual(r.status_code, 401)
+            blocked_first = first_client.post('/api/auth/signin', json={'email': 'a@b.com', 'password': 'password1'})
+            blocked_second = second_client.post('/api/auth/signin', json={'email': 'a@b.com', 'password': 'password1'})
+            self.assertEqual((blocked_first.status_code, blocked_first.json['code']), (429, 'rate_limited'))
+            self.assertEqual((blocked_second.status_code, blocked_second.json['code']), (429, 'rate_limited'))
+
+        with patch('app.time.time', return_value=base_time + app_module.FAIL_WINDOW + 1):
+            recovered = first_client.post('/api/auth/signin', json={'email': 'a@b.com', 'password': 'password1'})
+            self.assertEqual(recovered.status_code, 200)
+        conn = db.connect(self.path)
+        active = conn.execute("SELECT COUNT(*) FROM rate_limit_events WHERE scope = 'signin'").fetchone()[0]
+        conn.close()
+        self.assertEqual(active, 0)
+
+    def test_concurrent_rate_limit_updates_are_atomic(self):
+        self.signup()
+        barrier = Barrier(8)
+
+        def attempt_signin(_idx):
+            client = create_app(self.path).test_client()
+            barrier.wait(timeout=10)
+            resp = client.post('/api/auth/signin', json={'email': 'a@b.com', 'password': 'wrongpass1'})
+            return resp.status_code
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            statuses = list(pool.map(attempt_signin, range(8)))
+        self.assertEqual(statuses.count(401), 5)
+        self.assertEqual(statuses.count(429), 3)
+
+    def test_signin_final_check_and_clear_are_atomic_against_concurrent_lockout(self):
+        self.signup()
+        first_client = create_app(self.path).test_client()
+        second_client = create_app(self.path).test_client()
+
+        # Record 4 failures (one short of MAX_FAILS = 5).
+        for _ in range(4):
+            r = first_client.post('/api/auth/signin', json={'email': 'a@b.com', 'password': 'wrongpass1'})
+            self.assertEqual((r.status_code, r.json['code']), (401, 'invalid_credentials'))
+
+        valid_entered_verify = Event()
+        fifth_failure_recorded = Event()
+        real_verify = app_module.verify_password
+
+        def synchronized_verify(password, stored_hash):
+            result = real_verify(password, stored_hash)
+            if password == 'password1':
+                valid_entered_verify.set()
+                self.assertTrue(fifth_failure_recorded.wait(timeout=10))
+            return result
+
+        with patch('app.verify_password', side_effect=synchronized_verify):
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                valid_future = pool.submit(
+                    first_client.post,
+                    '/api/auth/signin',
+                    json={'email': 'a@b.com', 'password': 'password1'})
+                self.assertTrue(valid_entered_verify.wait(timeout=10))
+                fifth_fail = second_client.post(
+                    '/api/auth/signin',
+                    json={'email': 'a@b.com', 'password': 'wrongpass1'})
+                self.assertEqual((fifth_fail.status_code, fifth_fail.json['code']), (401, 'invalid_credentials'))
+                fifth_failure_recorded.set()
+                valid_resp = valid_future.result(timeout=10)
+
+        self.assertEqual((valid_resp.status_code, valid_resp.json['code']), (429, 'rate_limited'))
+        self.assertNotIn('Set-Cookie', valid_resp.headers)
+        conn = db.connect(self.path)
+        active = conn.execute("SELECT COUNT(*) FROM rate_limit_events WHERE scope = 'signin'").fetchone()[0]
+        conn.close()
+        self.assertEqual(active, 5)
+        still_locked = second_client.post('/api/auth/signin', json={'email': 'a@b.com', 'password': 'password1'})
+        self.assertEqual((still_locked.status_code, still_locked.json['code']), (429, 'rate_limited'))
+
+        # Also verify that when beneath MAX_FAILS, the post-verify eligibility check and clear
+        # execute inside a single BEGIN IMMEDIATE transaction (no gap between check and delete).
+        conn = db.connect(self.path)
+        conn.execute("DELETE FROM rate_limit_events WHERE scope = 'signin'")
+        conn.commit()
+        conn.close()
+        for _ in range(4):
+            r = first_client.post('/api/auth/signin', json={'email': 'a@b.com', 'password': 'wrongpass1'})
+            self.assertEqual(r.status_code, 401)
+
+        post_verify_phase = False
+        post_verify_transactions = 0
+        real_transaction = db.transaction
+
+        def counting_verify(password, stored_hash):
+            nonlocal post_verify_phase
+            res = real_verify(password, stored_hash)
+            post_verify_phase = True
+            return res
+
+        def counting_transaction():
+            nonlocal post_verify_transactions
+            if post_verify_phase:
+                post_verify_transactions += 1
+            return real_transaction()
+
+        with patch('app.verify_password', side_effect=counting_verify), \
+                patch('app.db.transaction', side_effect=counting_transaction):
+            ok_resp = first_client.post('/api/auth/signin', json={'email': 'a@b.com', 'password': 'password1'})
+        self.assertEqual(ok_resp.status_code, 200)
+        self.assertEqual(post_verify_transactions, 1)
+        conn = db.connect(self.path)
+        remaining = conn.execute("SELECT COUNT(*) FROM rate_limit_events WHERE scope = 'signin'").fetchone()[0]
+        conn.close()
+        self.assertEqual(remaining, 0)
 
 
 class PortalLoginTests(Base):
@@ -313,14 +484,32 @@ class PasswordRecoveryTests(Base):
         response = self.c.post('/api/auth/password-reset/confirm', json={
             'token': raw_token, 'password': 'new-password-2'})
         self.assertEqual((response.status_code, response.json['code']), (400, 'invalid_or_expired_reset_token'))
+        conn = db.connect(self.path)
+        remaining = conn.execute('SELECT COUNT(*) FROM password_reset_tokens').fetchone()[0]
+        conn.close()
+        self.assertEqual(remaining, 0)
 
     def test_mail_failure_does_not_leave_a_token_or_claim_success(self):
         self.signup()
+        attempted_links = []
+
+        def failing_mailer(_email, link):
+            attempted_links.append(link)
+            raise RuntimeError(f'mail offline for {link}')
+
         with patch.dict(os.environ, self.MAIL_ENV, clear=False), patch(
-                'app.send_password_reset_email', side_effect=RuntimeError('mail offline')):
+                'app.send_password_reset_email', side_effect=failing_mailer), self.assertLogs(
+                self.app.logger, level='WARNING') as captured_logs:
             response = self.request_reset('a@b.com')
         self.assertEqual(response.status_code, 200)
         self.assertNotIn('success', response.get_data(as_text=True).lower())
+        self.assertEqual(len(attempted_links), 1)
+        raw_token = parse_qs(urlsplit(attempted_links[0]).fragment)['reset'][0]
+        self.assertNotIn(raw_token, response.get_data(as_text=True))
+        for log_line in captured_logs.output:
+            self.assertNotIn(raw_token, log_line)
+            self.assertNotIn(app_module.sha(raw_token), log_line)
+            self.assertNotIn('a@b.com', log_line)
         count = db.connect(self.path).execute('SELECT COUNT(*) FROM password_reset_tokens').fetchone()[0]
         self.assertEqual(count, 0)
 
@@ -356,14 +545,83 @@ class PasswordRecoveryTests(Base):
             self.assertIsNone(app_module.password_reset_configuration())
 
     def test_invalid_reset_token_guesses_are_rate_limited(self):
-        for attempt in range(3):
-            response = self.c.post('/api/auth/password-reset/confirm', json={
-                'token': 'x' * 43, 'password': f'valid-password-{attempt}'})
-            self.assertEqual((response.status_code, response.json['code']),
+        with patch.object(app_module, 'MAX_RATE_LIMIT_KEYS', 2):
+            for attempt in range(3):
+                response = self.c.post(
+                    '/api/auth/password-reset/confirm',
+                    environ_base={'REMOTE_ADDR': '203.0.113.10'},
+                    json={'token': 'x' * 43, 'password': f'valid-password-{attempt}'})
+                self.assertEqual((response.status_code, response.json['code']),
+                                 (400, 'invalid_or_expired_reset_token'))
+            limited = self.c.post(
+                '/api/auth/password-reset/confirm',
+                environ_base={'REMOTE_ADDR': '203.0.113.10'},
+                json={'token': 'y' * 43, 'password': 'valid-password-3'})
+            self.assertEqual((limited.status_code, limited.json['code']), (429, 'rate_limited'))
+
+            # Second IP consumes the second key slot; third IP is rejected without evicting the first IP.
+            second_ip = self.c.post(
+                '/api/auth/password-reset/confirm',
+                environ_base={'REMOTE_ADDR': '203.0.113.11'},
+                json={'token': 'x' * 43, 'password': 'valid-password-4'})
+            self.assertEqual((second_ip.status_code, second_ip.json['code']),
                              (400, 'invalid_or_expired_reset_token'))
-        limited = self.c.post('/api/auth/password-reset/confirm', json={
-            'token': 'y' * 43, 'password': 'valid-password-3'})
-        self.assertEqual((limited.status_code, limited.json['code']), (429, 'rate_limited'))
+            third_ip = self.c.post(
+                '/api/auth/password-reset/confirm',
+                environ_base={'REMOTE_ADDR': '203.0.113.12'},
+                json={'token': 'x' * 43, 'password': 'valid-password-5'})
+            self.assertEqual((third_ip.status_code, third_ip.json['code']), (429, 'rate_limited'))
+            still_limited = self.c.post(
+                '/api/auth/password-reset/confirm',
+                environ_base={'REMOTE_ADDR': '203.0.113.10'},
+                json={'token': 'z' * 43, 'password': 'valid-password-6'})
+            self.assertEqual((still_limited.status_code, still_limited.json['code']), (429, 'rate_limited'))
+
+    def test_unknown_account_reset_executes_token_generation_and_db_cleanup_without_creating_token(self):
+        self.signup()
+        conn = db.connect(self.path)
+        user_id = conn.execute('SELECT id FROM users WHERE email = ?', ('a@b.com',)).fetchone()['id']
+        conn.execute('INSERT INTO password_reset_tokens (token_hash, user_id, expires_at) VALUES (?,?,?)',
+                     (app_module.sha('expired-seed-token'), user_id, '2000-01-01T00:00:00+00:00'))
+        conn.commit()
+        conn.close()
+
+        mailed = []
+        with patch.dict(os.environ, self.MAIL_ENV, clear=False), \
+                patch('app.send_password_reset_email', side_effect=lambda email, link: mailed.append((email, link))), \
+                patch('app.secrets.token_urlsafe', wraps=app_module.secrets.token_urlsafe) as token_spy:
+            unknown = self.request_reset('nobody@b.com')
+            known = self.request_reset('a@b.com')
+
+        self.assertEqual((unknown.status_code, known.status_code), (200, 200))
+        self.assertEqual(unknown.json, known.json)
+        self.assertGreaterEqual(token_spy.call_count, 2)  # generated for both unknown and known requests
+        self.assertEqual(len(mailed), 1)
+        self.assertEqual(mailed[0][0], 'a@b.com')
+
+        conn = db.connect(self.path)
+        rows = conn.execute('SELECT token_hash, user_id FROM password_reset_tokens').fetchall()
+        conn.close()
+        self.assertEqual(len(rows), 1)  # expired seed token was pruned during the unknown-account transaction
+        self.assertNotEqual(rows[0]['token_hash'], app_module.sha('expired-seed-token'))
+
+    def test_reset_rate_limits_are_shared_across_instances_and_atomic_under_concurrency(self):
+        first_client = create_app(self.path).test_client()
+        second_client = create_app(self.path).test_client()
+        barrier = Barrier(6)
+
+        with patch.dict(os.environ, self.MAIL_ENV, clear=False), \
+                patch('app.send_password_reset_email', return_value=None):
+            def request_from_worker(idx):
+                client = first_client if idx % 2 == 0 else second_client
+                barrier.wait(timeout=10)
+                resp = client.post('/api/auth/password-reset/request', json={'email': f'u{idx}@b.com'})
+                return resp.status_code
+
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                statuses = list(pool.map(request_from_worker, range(6)))
+            self.assertEqual(statuses.count(200), 3)
+            self.assertEqual(statuses.count(429), 3)
 
 
 class RequestTests(Base):
