@@ -8,16 +8,21 @@
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-<header class="nav">
+<header class="nav" id="site-header">
   <button class="brand" data-go="home"><span class="logo" aria-hidden="true">✓</span> SignBank</button>
-  <nav>
+  <button class="menu-toggle" id="menu-toggle" aria-label="فتح قائمة التنقل" aria-controls="site-nav" aria-expanded="false" data-i18n-aria="menuOpen">
+    <span aria-hidden="true">☰</span><span class="sr-only" data-i18n="menuOpen"></span>
+  </button>
+  <nav id="site-nav" class="site-nav" aria-label="التنقل الرئيسي" hidden>
     <a href="#how" data-section="how" data-i18n="navHow"></a>
     <a href="#services" data-section="services" data-i18n="navServices"></a>
     <a href="#faq" data-section="faq" data-i18n="navFaq"></a>
+    <button class="nav-link" data-auth-role="customer" data-i18n="customerLogin"></button>
+    <button class="nav-link" data-auth-role="staff" data-i18n="employeeLogin"></button>
   </nav>
-  <div class="row">
+  <div class="row nav-actions">
     <button class="btn ghost" id="lang-btn" data-i18n="otherLang"></button>
-    <button class="btn" data-go="auth" id="login-btn" data-i18n="signin"></button>
+    <button class="btn" data-auth-role="customer" id="login-btn" data-i18n="customerLogin"></button>
     <button class="btn ghost" id="logout-btn" data-i18n="signout" hidden></button>
   </div>
 </header>
@@ -31,7 +36,7 @@
         <p class="lead" data-i18n="heroText"></p>
         <div class="row">
           <button class="btn big" data-go="deaf" data-i18n="try"></button>
-          <button class="btn big ghost" data-go="auth" data-i18n="signup"></button>
+          <button class="btn big ghost" data-auth-role="customer" data-auth-mode="signup" data-i18n="signup"></button>
         </div>
       </div>
       <div class="mock" aria-hidden="true">
@@ -40,6 +45,21 @@
         <div class="chip">✓ <span data-i18n="mockOk"></span></div>
       </div>
     </div>
+    <section class="entry-points" aria-labelledby="entry-title">
+      <h2 id="entry-title" data-i18n="choosePortal"></h2>
+      <div class="cards two">
+        <button class="card portal-card" data-auth-role="customer">
+          <span class="ico" aria-hidden="true">👤</span>
+          <strong data-i18n="customerLogin"></strong>
+          <span data-i18n="customerPortalText"></span>
+        </button>
+        <button class="card portal-card" data-auth-role="staff">
+          <span class="ico" aria-hidden="true">🏦</span>
+          <strong data-i18n="employeeLogin"></strong>
+          <span data-i18n="employeePortalText"></span>
+        </button>
+      </div>
+    </section>
 
     <h2 data-i18n="modes"></h2>
     <div class="cards two">
@@ -70,23 +90,42 @@
     <details class="card"><summary data-i18n="q3"></summary><p data-i18n="a3"></p></details>
   </section>
 
-  <!-- 2) SIGN IN / SIGN UP -->
-  <section class="view narrow" id="view-auth" hidden>
+  <!-- 2) Separate customer/staff entry points share the same role-checked auth API. -->
+  <section class="view narrow" id="view-auth" hidden aria-labelledby="auth-title">
     <div class="card">
-      <h1 tabindex="-1" data-i18n="account"></h1>
-      <div class="row">
+      <h1 tabindex="-1" id="auth-title" data-i18n="customerLogin"></h1>
+      <p id="portal-description" class="hint" data-i18n="customerPortalText"></p>
+      <div class="row portal-switch" id="portal-switch" role="group" aria-label="اختيار بوابة تسجيل الدخول">
+        <button class="btn tab" id="portal-customer" aria-pressed="true" data-i18n="customerLogin"></button>
+        <button class="btn tab" id="portal-staff" aria-pressed="false" data-i18n="employeeLogin"></button>
+      </div>
+      <div class="row" id="auth-tabs">
         <button class="btn tab" id="tab-in" aria-pressed="true" data-i18n="signin"></button>
         <button class="btn tab" id="tab-up" aria-pressed="false" data-i18n="signup"></button>
       </div>
       <form id="auth-form" novalidate>
         <label class="up" hidden><span data-i18n="name"></span><input name="fullName" autocomplete="name" disabled required></label>
-        <label><span data-i18n="email"></span><input name="email" type="email" autocomplete="email" dir="ltr" required></label>
-        <label class="up" hidden><span data-i18n="phone"></span><input name="phone" type="tel" autocomplete="tel" dir="ltr" disabled required></label>
+        <label><span data-i18n="email"></span><input id="email" name="email" type="email" autocomplete="email" dir="ltr" required></label>
+        <label class="up" hidden><span data-i18n="phone"></span><input name="phone" type="tel" autocomplete="tel" disabled required></label>
         <label><span data-i18n="password"></span><input name="password" type="password" autocomplete="current-password" dir="ltr" minlength="8" required></label>
         <label class="up" hidden><span data-i18n="confirmPass"></span><input name="confirmPassword" type="password" autocomplete="new-password" dir="ltr" minlength="8" disabled required></label>
         <button class="btn big block" id="auth-submit" data-i18n="signin"></button>
       </form>
-      <p id="auth-msg" role="alert"></p>
+      <button class="text-button" type="button" id="forgot-password" data-i18n="forgotPassword"></button>
+      <form id="reset-request-form" hidden novalidate>
+        <h2 data-i18n="resetTitle"></h2>
+        <p class="hint" data-i18n="resetRequestText"></p>
+        <label><span data-i18n="email"></span><input id="reset-email" name="email" type="email" autocomplete="email" dir="ltr" required></label>
+        <button class="btn big block" id="reset-request-submit" data-i18n="resetSend"></button>
+        <button class="text-button" type="button" id="reset-cancel" data-i18n="resetCancel"></button>
+      </form>
+      <form id="reset-password-form" hidden novalidate>
+        <h2 data-i18n="resetTitle"></h2>
+        <label><span data-i18n="resetNewPassword"></span><input id="reset-new-password" name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+        <label><span data-i18n="confirmPass"></span><input id="reset-confirm-password" name="confirmPassword" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+        <button class="btn big block" id="reset-password-submit" data-i18n="resetSubmit"></button>
+      </form>
+      <p id="auth-msg" class="status" role="status" aria-live="polite" hidden></p>
     </div>
   </section>
 
@@ -96,13 +135,13 @@
     <div class="status" id="status" role="status"></div>
     <div class="cards two">
       <div class="card">
-        <div class="video"><video id="video" autoplay playsinline muted></video><span id="cam-off" data-i18n="camOff"></span></div>
+        <div class="video"><video id="video" autoplay playsinline muted data-i18n-aria="cameraPreview"></video><span id="cam-off" data-i18n="camOff"></span></div>
         <div class="row">
           <button class="btn ghost" id="cam-btn" data-i18n="camToggle"></button>
           <button class="btn" id="capture-btn" data-i18n="startSign"></button>
         </div>
         <p class="hint" data-i18n="demoMode"></p>
-        <p class="hint" id="frame-notice" data-i18n="frameNotice" hidden></p>
+        <p class="hint" id="frame-notice" data-i18n="frameNoticeLocal"></p>
       </div>
       <div class="card">
         <label><span data-i18n="textLabel"></span><textarea id="text" rows="4" maxlength="500" readonly></textarea></label>
@@ -124,21 +163,27 @@
     <div class="card"><h2 data-i18n="sentTitle"></h2><ul id="sent"></ul></div>
   </section>
 
-  <!-- 4) BLIND MODE: listen -> agree -> fingerprint (simulated) -->
+  <!-- 4) BLIND MODE: listen -> agree -> clearly labelled demo approval (not biometric) -->
   <section class="view narrow" id="view-blind" hidden>
     <h1 tabindex="-1" data-i18n="signTitle"></h1>
     <p class="hint" data-i18n="headphones"></p>
     <div class="status" id="sign-status" role="status"></div>
     <article class="card">
       <h2 data-i18n="docTitle"></h2>
+      <p class="alert" data-i18n="approvalDemoWarning"></p>
       <p class="doc" data-i18n="docBody"></p>
-      <div class="row"><button class="btn" id="read-btn" data-i18n="read"></button><button class="btn ghost" id="stop-btn" data-i18n="stop"></button></div>
+      <div class="row" role="group" aria-label="أدوات القراءة الصوتية" data-i18n-aria="speechControls">
+      <button class="btn" id="read-btn" data-i18n="read"></button>
+      <button class="btn ghost" id="read-pause" data-i18n="speechPause"></button>
+      <button class="btn ghost" id="read-resume" data-i18n="speechResume"></button>
+      <button class="btn ghost" id="stop-btn" data-i18n="speechStop"></button>
+    </div>
     </article>
     <div class="card">
       <button class="btn big block" id="agree-btn" data-i18n="agree"></button>
-      <button class="btn big block yes" id="finger-btn" hidden>👆 <span data-i18n="finger"></span></button>
+      <button class="btn big block yes" id="finger-btn" hidden><span data-i18n="finger"></span></button>
       <div class="row"><button class="btn ghost" id="sign-cancel" data-i18n="cancel"></button><button class="btn ghost" id="staff-btn" data-i18n="staff"></button></div>
-      <label class="check" hidden><input type="checkbox" id="fail-demo"> <span data-i18n="failDemo"></span></label>
+      <label class="check"><input type="checkbox" id="fail-demo"> <span data-i18n="failDemo"></span></label>
       <p class="hint" data-i18n="demoMode"></p>
     </div>
   </section>
@@ -164,9 +209,9 @@
 <footer><span data-i18n="footer"></span></footer>
 
 <!-- Accessibility menu -->
-<button class="fab" id="a11y-btn" aria-haspopup="dialog">♿</button>
-<dialog id="a11y">
-  <div class="a11y-head"><h2 data-i18n="a11y"></h2><button class="btn ghost" id="a11y-close">✕</button></div>
+<button class="fab" id="a11y-btn" aria-label="إمكانية الوصول (Alt+A)" aria-haspopup="dialog">♿</button>
+<dialog id="a11y" aria-labelledby="a11y-title">
+  <div class="a11y-head"><h2 id="a11y-title" data-i18n="a11y"></h2><button class="btn ghost" id="a11y-close" aria-label="إغلاق">✕</button></div>
   <div class="tiles">
     <button data-go="deaf">🤟<span data-i18n="deafMode"></span></button>
     <button data-go="blind">🔊<span data-i18n="blindMode"></span></button>
@@ -181,7 +226,13 @@
     <button id="page-read">🗣️<span data-i18n="pageRead"></span></button>
     <button id="a11y-lang">🌐<span data-i18n="otherLang"></span></button>
   </div>
-  <p id="a11y-msg" role="status"></p>
+  <div class="speech-controls" role="group" aria-label="أدوات القراءة الصوتية" data-i18n-aria="speechControls">
+    <button class="btn ghost" type="button" data-speech-action="pause" data-i18n="speechPause"></button>
+    <button class="btn ghost" type="button" data-speech-action="resume" data-i18n="speechResume"></button>
+    <button class="btn ghost" type="button" data-speech-action="stop" data-i18n="speechStop"></button>
+  </div>
+  <p id="speech-status" role="status" aria-live="polite"></p>
+  <p id="a11y-msg" role="status" aria-live="polite"></p>
   <button class="btn block" id="a11y-reset" data-i18n="reset"></button>
 </dialog>
 
@@ -190,6 +241,7 @@
 <script src="api.js"></script>
 <script src="recognition.js"></script>
 <script src="auth.js"></script>
+<script src="reply_signs.js"></script>
 <script src="dashboard.js"></script>
 <script src="sign.js"></script>
 <script src="staff.js"></script>

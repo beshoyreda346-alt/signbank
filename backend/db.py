@@ -1,6 +1,7 @@
 """SQLite helpers. One connection per request, always with parameters (?) so SQL injection is impossible."""
 import os
 import sqlite3
+from contextlib import contextmanager
 from flask import current_app, g
 
 SCHEMA = """
@@ -18,6 +19,26 @@ CREATE TABLE IF NOT EXISTS sessions (
   user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   expires_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS password_reset_tokens (
+  token_hash TEXT PRIMARY KEY,           -- raw, emailed token is never stored
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_password_reset_expiry ON password_reset_tokens(expires_at);
+CREATE TABLE IF NOT EXISTS recognition_provenance_uses (
+  nonce      TEXT PRIMARY KEY,
+  expires_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_recognition_provenance_expiry ON recognition_provenance_uses(expires_at);
+CREATE TABLE IF NOT EXISTS rate_limit_events (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  scope        TEXT NOT NULL,
+  subject      TEXT NOT NULL,
+  attempted_at REAL NOT NULL,
+  expires_at   REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_rate_limit_lookup ON rate_limit_events(scope, subject, expires_at);
+CREATE INDEX IF NOT EXISTS idx_rate_limit_expiry ON rate_limit_events(expires_at);
 CREATE TABLE IF NOT EXISTS requests (
   id                INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id           INTEGER NOT NULL REFERENCES users(id),
@@ -77,3 +98,16 @@ def execute(sql, args=()):
     cur = conn.execute(sql, args)
     conn.commit()
     return cur
+
+
+@contextmanager
+def transaction():
+    """Run related writes atomically; BEGIN IMMEDIATE serializes SQLite writers."""
+    conn = get_db()
+    conn.execute('BEGIN IMMEDIATE')
+    try:
+        yield conn
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
