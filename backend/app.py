@@ -7,12 +7,19 @@ Run:  pip install -r requirements.txt
 import base64
 import binascii
 import hashlib
+import hmac
+import json
 import os
 import re
 import secrets
+import smtplib
+import sqlite3
+import ssl
 import time
 from datetime import datetime, timedelta, timezone
+from email.message import EmailMessage
 from functools import wraps
+from urllib.parse import urlencode, urlsplit
 
 from flask import Flask, abort, g, jsonify, request, send_from_directory
 from werkzeug.middleware.proxy_fix import ProxyFix
@@ -34,6 +41,11 @@ MAX_FRAME_BYTES = 1_500_000
 MAX_FRAMES = 16
 MAX_TOTAL_BYTES = 5_000_000
 MAX_FAILS, FAIL_WINDOW = 5, 15 * 60                # sign-in rate limit
+MAX_RATE_LIMIT_KEYS = 4096                         # cap per-process rate-limit state in memory
+RECOGNITION_PROVENANCE_TTL = 10 * 60                # signed recognition attestations are short-lived
+PASSWORD_RESET_TTL = timedelta(minutes=30)
+PASSWORD_RESET_MAX_ATTEMPTS = 3
+PASSWORD_RESET_WINDOW = 60 * 60
 
 
 class ApiError(Exception):
@@ -65,21 +77,99 @@ def bootstrap_staff(path):
     conn.close()
 
 
+def password_reset_configuration():
+    """Return the configured public URL only when outbound reset email has a safe setup."""
+    host = os.environ.get('SIGNBANK_SMTP_HOST', '').strip()
+    sender = os.environ.get('SIGNBANK_SMTP_FROM', '').strip()
+    public_url = os.environ.get('SIGNBANK_PUBLIC_URL', '').strip().rstrip('/')
+    if not (host and sender and public_url):
+        return None
+    try:
+        parsed = urlsplit(public_url)
+        if not parsed.netloc or parsed.username or parsed.password or parsed.query or parsed.fragment:
+            return None
+        local_hosts = ('localhost', '127.0.0.1', '::1')
+        if parsed.scheme not in ('https', 'http'):
+            return None
+        if parsed.scheme != 'https' and parsed.hostname not in local_hosts:
+            return None
+    except ValueError:
+        return None
+    return public_url
+
+
+def send_password_reset_email(recipient, reset_link):
+    """Deliver the reset link over SMTP; never log or return the token."""
+    host = os.environ['SIGNBANK_SMTP_HOST'].strip()
+    sender = os.environ['SIGNBANK_SMTP_FROM'].strip()
+    port = int(os.environ.get('SIGNBANK_SMTP_PORT', '587'))
+    username = os.environ.get('SIGNBANK_SMTP_USERNAME', '')
+    password = os.environ.get('SIGNBANK_SMTP_PASSWORD', '')
+    use_starttls = os.environ.get('SIGNBANK_SMTP_STARTTLS', '1') != '0'
+    if not use_starttls and host not in ('localhost', '127.0.0.1', '::1'):
+        raise RuntimeError('SMTP transport must use TLS')
+    if bool(username) != bool(password):
+        raise RuntimeError('Both SMTP username and password are required')
+
+    message = EmailMessage()
+    message['Subject'] = 'Reset your SIGNBANK password'
+    message['From'] = sender
+    message['To'] = recipient
+    message.set_content(
+        'A password reset was requested for this SIGNBANK account. '
+        'If you requested it, open the one-time link below within 30 minutes. '
+        'If you did not request it, ignore this email.\n\n' + reset_link)
+    with smtplib.SMTP(host, port, timeout=10) as smtp:
+        smtp.ehlo()
+        if use_starttls:
+            smtp.starttls(context=ssl.create_default_context())
+            smtp.ehlo()
+        if username:
+            smtp.login(username, password)
+        smtp.send_message(message)
+
+
 def create_app(db_path=None):
     app = Flask(__name__, static_folder=None)
     app.config['DB_PATH'] = db_path or os.environ.get('SIGNBANK_DB', DEFAULT_DB)
+    behind_proxy = os.environ.get('SIGNBANK_BEHIND_PROXY') == '1'
+    model_configured = bool(os.environ.get('SIGNBANK_MODEL', '').strip())
+    configured_provenance_secret = os.environ.get('SIGNBANK_PROVENANCE_SECRET')
+    if configured_provenance_secret is not None:
+        configured_provenance_secret = configured_provenance_secret.strip()
+    if ((configured_provenance_secret is not None or behind_proxy or model_configured)
+            and (not configured_provenance_secret or len(configured_provenance_secret) < 32)):
+        raise RuntimeError('SIGNBANK_PROVENANCE_SECRET must be at least 32 characters')
+    app.config['RECOGNITION_PROVENANCE_SECRET'] = (
+        configured_provenance_secret.encode() if configured_provenance_secret else secrets.token_bytes(32))
     app.config['MAX_CONTENT_LENGTH'] = 8 * 1024 * 1024
-    if os.environ.get('SIGNBANK_BEHIND_PROXY') == '1':     # real client IP + https from the host's proxy
+    if behind_proxy:                                       # real client IP + https from the host's proxy
         app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
     db.init_db(app.config['DB_PATH'])
     bootstrap_staff(app.config['DB_PATH'])
     app.teardown_appcontext(db.close_db)
     recognizer = load_recognizer()
     fails = {}                                     # (ip, email) -> [timestamps]; single-process only
+    reset_attempts = {}                            # per-process IP limiter; pruned on each request
+    reset_confirm_attempts = {}                    # separate per-process limiter for guessed tokens
 
     # ---------- helpers ----------
     def is_https():
-        return request.is_secure or request.headers.get('X-Forwarded-Proto') == 'https'
+        return request.is_secure
+
+    def prune_rate_limits(store, window, now):
+        for entry_key, timestamps in list(store.items()):
+            retained = [stamp for stamp in timestamps if now - stamp < window]
+            if retained:
+                store[entry_key] = retained
+            else:
+                store.pop(entry_key, None)
+
+    def record_rate_limit(store, entry_key, recent, now):
+        if entry_key not in store and len(store) >= MAX_RATE_LIMIT_KEYS:
+            oldest_key = min(store, key=lambda candidate: store[candidate][-1])
+            store.pop(oldest_key, None)
+        store[entry_key] = recent + [now]
 
     def body():
         data = request.get_json(silent=True)
@@ -92,6 +182,57 @@ def create_app(db_path=None):
         if not isinstance(value, str) or not lo <= len(value.strip()) <= hi:
             raise ApiError(400, 'invalid_input', f'{key} must be {lo}-{hi} characters')
         return value.strip()
+
+    def issue_recognition_provenance(user_id, text, simulated, confidence):
+        claims = {
+            'uid': int(user_id), 'simulated': simulated, 'confidence': confidence,
+            'iat': int(time.time()), 'nonce': secrets.token_urlsafe(12),
+        }
+        payload = json.dumps(claims, sort_keys=True, separators=(',', ':')).encode()
+        encoded = base64.urlsafe_b64encode(payload).rstrip(b'=').decode()
+        signed = (encoded + '.' + sha(text)).encode()
+        signature = hmac.new(app.config['RECOGNITION_PROVENANCE_SECRET'], signed, hashlib.sha256).digest()
+        return encoded + '.' + base64.urlsafe_b64encode(signature).rstrip(b'=').decode()
+
+    def verify_recognition_provenance(token, user_id, text):
+        if not isinstance(token, str) or len(token) > 2048 or token.count('.') != 1:
+            return None
+        encoded, signature_text = token.split('.', 1)
+        try:
+            payload = base64.b64decode(encoded + '=' * (-len(encoded) % 4), altchars=b'-_', validate=True)
+            signature = base64.b64decode(signature_text + '=' * (-len(signature_text) % 4), altchars=b'-_', validate=True)
+            claims = json.loads(payload)
+        except (binascii.Error, ValueError, TypeError, json.JSONDecodeError):
+            return None
+        if not isinstance(claims, dict):
+            return None
+        signed = (encoded + '.' + sha(text)).encode()
+        expected = hmac.new(app.config['RECOGNITION_PROVENANCE_SECRET'], signed, hashlib.sha256).digest()
+        if not hmac.compare_digest(signature, expected):
+            return None
+        issued_at = claims.get('iat')
+        confidence = claims.get('confidence')
+        if (type(claims.get('uid')) is not int or claims['uid'] != int(user_id)
+                or not isinstance(claims.get('simulated'), bool)
+                or not isinstance(claims.get('nonce'), str)
+                or type(issued_at) is not int
+                or issued_at > time.time() + 30
+                or time.time() - issued_at > RECOGNITION_PROVENANCE_TTL
+                or (confidence is not None and
+                    (isinstance(confidence, bool) or not isinstance(confidence, (int, float))
+                     or not 0 <= confidence <= 1))):
+            return None
+        return claims
+
+    def consume_recognition_provenance(conn, claims):
+        conn.execute('DELETE FROM recognition_provenance_uses WHERE expires_at <= ?', (now_iso(),))
+        expires_at = datetime.fromtimestamp(
+            claims['iat'] + RECOGNITION_PROVENANCE_TTL, timezone.utc).isoformat(timespec='seconds')
+        try:
+            conn.execute('INSERT INTO recognition_provenance_uses (nonce, expires_at) VALUES (?,?)',
+                         (claims['nonce'], expires_at))
+        except sqlite3.IntegrityError:
+            raise ApiError(409, 'recognition_provenance_replayed')
 
     def current_user():
         if not hasattr(g, 'user'):
@@ -121,6 +262,9 @@ def create_app(db_path=None):
         return {'id': u['id'], 'fullName': u['full_name'], 'email': u['email'], 'role': u['role']}
 
     def start_session(user_id, payload, status=200):
+        previous = request.cookies.get(COOKIE)
+        if previous:
+            db.execute('DELETE FROM sessions WHERE token_hash = ?', (sha(previous),))
         token = secrets.token_urlsafe(32)          # random value; only its hash is stored
         db.execute('DELETE FROM sessions WHERE expires_at < ?', (now_iso(),))
         db.execute('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?,?,?)',
@@ -143,8 +287,20 @@ def create_app(db_path=None):
     @app.before_request
     def require_json_for_posts():
         # A cross-site <form> cannot send JSON, which blocks CSRF together with SameSite cookies
-        if request.method == 'POST' and request.path.startswith('/api/') and not request.is_json:
-            raise ApiError(415, 'invalid_input', 'JSON required')
+        if request.method in ('POST', 'PUT', 'PATCH', 'DELETE') and request.path.startswith('/api/'):
+            origin = request.headers.get('Origin')
+            if origin is not None:
+                parsed_origin = urlsplit(origin.strip())
+                expected_origin = urlsplit(request.host_url)
+                if (not parsed_origin.scheme or not parsed_origin.netloc
+                        or parsed_origin.path not in ('', '/')
+                        or parsed_origin.query or parsed_origin.fragment
+                        or parsed_origin.username or parsed_origin.password
+                        or (parsed_origin.scheme.lower(), parsed_origin.netloc.lower())
+                        != (expected_origin.scheme.lower(), expected_origin.netloc.lower())):
+                    raise ApiError(403, 'forbidden', 'Cross-origin request blocked')
+            if not request.is_json:
+                raise ApiError(415, 'invalid_input', 'JSON required')
 
     @app.after_request
     def headers(resp):
@@ -198,18 +354,26 @@ def create_app(db_path=None):
     def signin():
         d = body()
         email, password = d.get('email'), d.get('password')
+        portal = d.get('portal')
+        if portal is not None and portal not in ('customer', 'staff'):
+            raise ApiError(400, 'invalid_input')
         if not isinstance(email, str) or not isinstance(password, str) or len(password) > 128:
             raise ApiError(400, 'invalid_input')
         email = email.strip().lower()
         key = (request.remote_addr, email)
-        recent = [t for t in fails.get(key, []) if time.time() - t < FAIL_WINDOW]
+        now = time.time()
+        prune_rate_limits(fails, FAIL_WINDOW, now)
+        recent = fails.get(key, [])
         if len(recent) >= MAX_FAILS:
             raise ApiError(429, 'rate_limited')
         row = db.query_one('SELECT * FROM users WHERE email = ?', (email,))
         ok = verify_password(password, row['password_hash'] if row else DUMMY_HASH)
         if not (row and ok):
-            fails[key] = recent + [time.time()]
+            record_rate_limit(fails, key, recent, now)
             raise ApiError(401, 'invalid_credentials')
+        if portal and row['role'] != portal:
+            record_rate_limit(fails, key, recent, now)
+            raise ApiError(403, 'wrong_login_portal')
         fails.pop(key, None)
         return start_session(row['id'], {'user': user_json(row)})
 
@@ -221,6 +385,74 @@ def create_app(db_path=None):
         resp = app.response_class(status=204)
         resp.delete_cookie(COOKIE)
         return resp
+
+    @app.post('/api/auth/password-reset/request')
+    def request_password_reset():
+        d = body()
+        email = text_field(d, 'email', 5, 254).lower()
+        if not EMAIL_RE.match(email):
+            raise ApiError(400, 'invalid_input')
+        public_url = password_reset_configuration()
+        if public_url is None:
+            raise ApiError(503, 'password_recovery_unavailable')
+
+        ip = request.remote_addr or 'unknown'
+        now = time.time()
+        prune_rate_limits(reset_attempts, PASSWORD_RESET_WINDOW, now)
+        recent = reset_attempts.get(ip, [])
+        if len(recent) >= PASSWORD_RESET_MAX_ATTEMPTS:
+            raise ApiError(429, 'rate_limited')
+        record_rate_limit(reset_attempts, ip, recent, now)
+
+        user = db.query_one('SELECT id FROM users WHERE email = ?', (email,))
+        if user:
+            token = secrets.token_urlsafe(32)
+            token_hash = sha(token)
+            with db.transaction() as conn:
+                conn.execute('DELETE FROM password_reset_tokens WHERE expires_at <= ?', (now_iso(),))
+                conn.execute('DELETE FROM password_reset_tokens WHERE user_id = ?', (user['id'],))
+                conn.execute('INSERT INTO password_reset_tokens (token_hash,user_id,expires_at) VALUES (?,?,?)',
+                             (token_hash, user['id'], now_iso(PASSWORD_RESET_TTL)))
+            reset_link = public_url + '/#' + urlencode({'reset': token})
+            try:
+                send_password_reset_email(email, reset_link)
+            except Exception:
+                # Keep the response identical for known and unknown accounts; the UI never claims success.
+                with db.transaction() as conn:
+                    conn.execute('DELETE FROM password_reset_tokens WHERE token_hash = ?', (token_hash,))
+                app.logger.warning('Password reset email delivery failed')
+
+        return jsonify({'code': 'password_reset_requested',
+                        'message': 'For privacy, this page does not confirm account matching. '
+                                   'If delivery succeeds for an eligible account, check its inbox.'})
+
+    @app.post('/api/auth/password-reset/confirm')
+    def confirm_password_reset():
+        d = body()
+        token = text_field(d, 'token', 20, 256)
+        password = d.get('password')
+        if not isinstance(password, str) or not 8 <= len(password) <= 128:
+            raise ApiError(400, 'invalid_input')
+        ip = request.remote_addr or 'unknown'
+        now = time.time()
+        prune_rate_limits(reset_confirm_attempts, PASSWORD_RESET_WINDOW, now)
+        recent = reset_confirm_attempts.get(ip, [])
+        if len(recent) >= PASSWORD_RESET_MAX_ATTEMPTS:
+            raise ApiError(429, 'rate_limited')
+        record_rate_limit(reset_confirm_attempts, ip, recent, now)
+        token_hash = sha(token)
+        password_hash = hash_password(password)
+        with db.transaction() as conn:
+            reset = conn.execute('SELECT user_id, expires_at FROM password_reset_tokens WHERE token_hash = ?',
+                                 (token_hash,)).fetchone()
+            if not reset or reset['expires_at'] <= now_iso():
+                if reset:
+                    conn.execute('DELETE FROM password_reset_tokens WHERE token_hash = ?', (token_hash,))
+                raise ApiError(400, 'invalid_or_expired_reset_token')
+            conn.execute('UPDATE users SET password_hash = ? WHERE id = ?', (password_hash, reset['user_id']))
+            conn.execute('DELETE FROM password_reset_tokens WHERE user_id = ?', (reset['user_id'],))
+            conn.execute('DELETE FROM sessions WHERE user_id = ?', (reset['user_id'],))
+        return jsonify({'ok': True})
 
     @app.get('/api/auth/me')
     @login_required()
@@ -237,25 +469,43 @@ def create_app(db_path=None):
             raise ApiError(400, 'invalid_input')
         text = text_field(d, 'text', 1, 500)
         source = d.get('source')
-        conf = d.get('confidence')
+        client_confidence = d.get('confidence')
         if source not in ('sign', 'typed'):
             raise ApiError(400, 'invalid_input')
-        if conf is not None and (isinstance(conf, bool) or not isinstance(conf, (int, float)) or not 0 <= conf <= 1):
+        if client_confidence is not None and (isinstance(client_confidence, bool)
+                or not isinstance(client_confidence, (int, float)) or not 0 <= client_confidence <= 1):
             raise ApiError(400, 'invalid_input')
         edited = d.get('wasEdited', False)
         if not isinstance(edited, bool):
             raise ApiError(400, 'invalid_input')
         uid = current_user()['id']
-        existing = db.query_one('SELECT * FROM requests WHERE user_id = ? AND client_request_id = ?', (uid, client_id))
-        status = 200
-        if not existing:                            # same clientRequestId twice => same request, no duplicate
-            cur = db.execute(
+        with db.transaction() as conn:
+            existing = conn.execute(
+                'SELECT * FROM requests WHERE user_id = ? AND client_request_id = ?', (uid, client_id)).fetchone()
+            if existing:
+                return jsonify({'requestId': 'REQ-%04d' % existing['id'], 'receivedAt': existing['created_at'],
+                                'status': existing['status']}), 200
+            if source == 'sign':
+                provenance = verify_recognition_provenance(d.get('recognitionProvenance'), uid, text)
+                if provenance is None:
+                    raise ApiError(400, 'recognition_provenance_required')
+                if provenance['simulated']:
+                    raise ApiError(409, 'simulated_recognition')
+                if edited:
+                    raise ApiError(400, 'edited_sign_text',
+                                   'Edited recognition text must be submitted as typed input')
+                consume_recognition_provenance(conn, provenance)
+                conf = provenance['confidence']
+            else:
+                # Client confidence is never authoritative; typed/edited submissions have no model score.
+                conf = None
+            cur = conn.execute(
                 """INSERT INTO requests (user_id, client_request_id, text, source, confidence, was_edited, created_at)
                    VALUES (?,?,?,?,?,?,?)""", (uid, client_id, text, source, conf, int(edited), now_iso()))
-            existing = db.query_one('SELECT * FROM requests WHERE id = ?', (cur.lastrowid,))
-            status = 201
-        return jsonify({'requestId': 'REQ-%04d' % existing['id'], 'receivedAt': existing['created_at'],
-                        'status': existing['status']}), status
+            created = conn.execute('SELECT * FROM requests WHERE id = ?', (cur.lastrowid,)).fetchone()
+            response = {'requestId': 'REQ-%04d' % created['id'], 'receivedAt': created['created_at'],
+                        'status': created['status']}
+        return jsonify(response), 201
 
     @app.get('/api/requests/mine')
     @login_required('customer')
@@ -302,7 +552,7 @@ def create_app(db_path=None):
         return raw
 
     @app.post('/api/recognize')
-    @login_required()
+    @login_required('customer')
     def recognize():
         d = body()
         lang = d.get('lang')
@@ -314,7 +564,19 @@ def create_app(db_path=None):
         jpegs = [decode_jpeg(f) for f in frames]
         if sum(len(j) for j in jpegs) > MAX_TOTAL_BYTES:
             raise ApiError(400, 'invalid_input')
-        return jsonify(recognizer.predict_frames(jpegs, lang))   # frames are never stored
+        prediction = recognizer.predict_frames(jpegs, lang)
+        if not isinstance(prediction, dict) or not isinstance(prediction.get('text'), str):
+            raise ApiError(500, 'recognition_failed')
+        text = prediction['text'].strip()
+        simulated = prediction.get('simulated') is not False  # fail closed if a recognizer omits provenance
+        confidence = prediction.get('confidence')
+        if (confidence is not None and (isinstance(confidence, bool)
+                or not isinstance(confidence, (int, float)) or not 0 <= confidence <= 1)):
+            confidence = None
+        prediction.update({'text': text, 'simulated': simulated, 'confidence': confidence})
+        prediction['recognitionProvenance'] = issue_recognition_provenance(
+            current_user()['id'], text, simulated, confidence)
+        return jsonify(prediction)   # frames are never stored
 
     # ---------- website files (whitelist only: never expose backend/ or the database) ----------
     @app.get('/')
